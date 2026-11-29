@@ -32,15 +32,19 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 ## Install
 
-Requires DSH 0.2.x. Package name is `@local/dsh-usage-heatmap`; it is not published to npm, install from a directory.
+Requires DSH 0.2.x. Package name is `@local/dsh-usage-heatmap`; it is not published to npm. Install from the Git repository or from the archive attached to a Release.
 
-Desktop:
+From the repository (recommended; re-run to upgrade):
 
-1. Sidebar **Plugins → Add plugin**;
-2. Enter the absolute path of this directory;
+```sh
+dsh plugin --profile desktop add https://github.com/Sakura-pig/dsh-usage-heatmap
+```
+
+Desktop, manual:
+
+1. Download `dsh-usage-heatmap-0.1.10.zip` from [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) and extract it, or use a git clone;
+2. Sidebar **Plugins → Add plugin**, enter the absolute path of the directory;
 3. Restart DSH (host code update), then refresh the page.
-
-CLI:
 
 ```sh
 dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"

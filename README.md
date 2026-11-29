@@ -32,15 +32,19 @@ DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算�
 
 ## 安装
 
-要求 DSH 0.2.x。包名为 `@local/dsh-usage-heatmap`，未发布至 npm，从目录安装。
+要求 DSH 0.2.x。包名为 `@local/dsh-usage-heatmap`，未发布至 npm。可通过 GitHub 仓库地址或 Releases 中的压缩包安装。
 
-桌面版：
+从仓库地址安装（推荐，升级时重新执行一次即可）：
 
-1. 侧栏「插件」→ 添加插件；
-2. 填写本仓库目录的绝对路径；
+```sh
+dsh plugin --profile desktop add https://github.com/Sakura-pig/dsh-usage-heatmap
+```
+
+桌面版手动安装：
+
+1. 下载 [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) 中的 `dsh-usage-heatmap-0.1.10.zip` 并解压，或直接使用 git 克隆的目录；
+2. 侧栏「插件」→ 添加插件，填写目录的绝对路径；
 3. 重启 DSH（宿主侧代码更新），刷新页面。
-
-CLI：
 
 ```sh
 dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
