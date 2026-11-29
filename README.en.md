@@ -1,42 +1,44 @@
 # dsh-usage-heatmap
 
-A usage heatmap for the DeepSeek Harness sidebar. One square per day, colored by the estimated spend in CNY; click a day to see which models were used and how much each cost.
+A usage heatmap for the DeepSeek Harness sidebar. It aggregates tokens and estimated CNY spend per day, with per-model detail for a selected day.
 
-Built and used daily on DSH `0.2.2-rc.3` (Desktop, Windows).
+Target: DSH 0.2.x. Developed and verified on 0.2.2-rc.3, Windows Desktop.
 
-## Why another one
+## Comparison with similar plugins
 
-The existing DSH heatmap plugins each miss something:
+- `dsh-heatmap-cost`: covers cost coloring, peak/off-peak pricing and multi-source aggregation; it scans `session.jsonl.zstd` and does not read `session.v4.jsonl.zstd` written by DSH 0.2.x; its peer ranges target 0.1.0-rc and fail the version check on 0.2.x.
+- `Seren-715/dsh-token-heatmap`: full CNY price handling; colors by tokens, so cost requires opening a day.
+- `dsh-usage-statistics-panel`: complete usage statistics without a money dimension.
 
-- `dsh-heatmap-cost` has the most features (cost coloring, peak/off-peak, multi-agent aggregation) but only scans `session.jsonl.zstd`. DSH 0.2.x writes `session.v4.jsonl.zstd`, so recent days show up empty; its peer ranges also stop at 0.1.0-rc and get rejected on 0.2.x.
-- `Seren-715/dsh-token-heatmap` prices things accurately in CNY, but colors by tokens only — the cost is hidden one click deep.
-- `dsh-usage-statistics-panel` is thorough but has no money dimension.
+This plugin targets the 0.2.x log format and contains no legacy branch.
 
-This one does a single thing: a sidebar calendar that matches the bill, with both tokens and cost visible. It targets the 0.2.x log format directly, so there is no legacy path to work around.
+## Features
 
-## What it does
+**Persistent sidebar card, two states.** Expanded it shows a month calendar; collapsed it shows one summary line plus the current week. It is placed below the workspace list and above the plugin market, and is not rendered when the sidebar is collapsed to the 56px rail.
 
-**Two heights.** Expanded it is a month calendar; collapsed it is one line of totals plus the current week. It sits under the workspace list, above the plugin market, and hides itself in the 56px rail.
+**The collapsed state shows the current week.** Monday to Sunday with weekday headers and day numbers, colored by cost, today outlined. Dates are derived from the current day, so the week advances automatically. Clicking a day expands the card and opens that day's detail.
 
-**The week is the collapsed view.** Monday to Sunday with weekday headers and day numbers, colored per day, today outlined. No week switcher — it follows the calendar, and clicking a square opens that day's detail.
+**Cost follows the official price list with peak/off-peak split.** Currency is CNY. `deepseek-flash`: 0.02 cache hit, 1 cache miss, 4 output (CNY per 1M tokens, off-peak; peak is double). `deepseek-v4-pro`: 0.15 / 4.5 / 13.5. Peak hours are Beijing time Mon–Fri 09:00–12:00 and 14:00–18:00; weekends and Chinese public holidays in 2026 use off-peak prices. Days before 2026-09-29 use the flat price in effect at that time.
 
-**Cost follows the official price list, peak and off-peak apart.** CNY, `deepseek-flash` at 0.02 / 1 / 4 per 1M tokens (off-peak, peak is double), `deepseek-v4-pro` at 0.15 / 4.5 / 13.5. Peak is Beijing time Mon–Fri 09:00–12:00 and 14:00–18:00; weekends and Chinese public holidays in 2026 are off-peak. Days before 2026-09-29 use that period's flat price.
+Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 here, 910.7M and ¥43.1 on the platform, a 1–2% difference.
 
-Cross-checked against the platform bill at one point in time: 915M tokens and ¥42.4 here, 910.7M and ¥43.1 on the platform, a 1–2% gap.
+**Deduplication at the event level.** One call can be persisted both in the legacy log and its v4 copy, and fork/seed sessions copy the parent history into the child log. Records are identified by `(time, model, usage)`; 6,700 duplicates were identified among 8,400 records.
 
-**Deduplication at the event level.** One API call can be persisted in both the legacy log and its v4 copy, and DSH's fork/seed sessions replay the parent's history into the child log. Records are identified by `(time, model, usage)`; about 6,700 of 8,400 records turn out to be duplicates. Without this, a single day could read six times too high.
+**History is stored separately.** Daily totals are written to `history.json` and remain queryable after session logs are cleaned or rotated. An archived day is kept at the larger token total, so a temporarily unreadable log cannot overwrite existing data.
 
-**History lives with the plugin.** Daily totals go to `history.json`, so days survive log rotation. Archived days never shrink because a log was momentarily unreadable.
+**Per-day detail.** Total tokens, cost, call count, and per-model token and cost; `‹ date ›` steps by day and follows the month.
 
-**Details are enough to reconcile.** Per day: total tokens, cost, call count, and per-model token/cost rows. `‹ date ›` steps one day at a time and follows the month.
-
-**No network.** It reads local logs and writes two cache files. API keys are not in the logs and are not read.
+**No external requests.** It reads local logs and writes two cache files. API keys are not present in session logs and are not read by the plugin.
 
 ## Install
 
-Requires DSH 0.2.x. The package name is `@local/dsh-usage-heatmap`; it is not on npm, install from a directory.
+Requires DSH 0.2.x. Package name is `@local/dsh-usage-heatmap`; it is not published to npm, install from a directory.
 
-Desktop: sidebar **Plugins → Add plugin**, enter the absolute path of this directory, restart DSH (host code), then refresh the page.
+Desktop:
+
+1. Sidebar **Plugins → Add plugin**;
+2. Enter the absolute path of this directory;
+3. Restart DSH (host code update), then refresh the page.
 
 CLI:
 
@@ -44,54 +46,78 @@ CLI:
 dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
 ```
 
-If the card does not appear after installing, check that the plugin row is enabled and shows no error. Host changes only load after a restart; refreshing the page alone is not enough.
+If the card does not appear, first check that the plugin entry is enabled and shows no error. Host code updates require a restart; refreshing the page alone does not load the new host module.
 
 ## Usage
 
-- **Expand / collapse**: click the "Usage heatmap" title.
-- **Month**: `‹ 2026-11 ›`, click the month label to jump back to today.
-- **Day detail**: click a square. `‹ Back` returns to the calendar; `‹ date ›` steps by day.
-- **Palette**: the swatch on the right cycles four data palettes; the choice is kept in localStorage.
-- **Official bill**: the footer link opens the DeepSeek platform.
-- **Refresh**: every 60 seconds, plus when the page becomes visible or the window gains focus.
+- **Expand / collapse**: click the "Usage heatmap" title. Collapsed shows the title, the current week, the legend, and today / last 7 days / last 30 days.
+- **Switch month**: `‹ 2026-11 ›`; click the month label to return to the current month.
+- **Day detail**: click a day cell. `‹ Back` returns to the calendar; `‹ date ›` steps by day.
+- **Palette**: the swatch on the right cycles four data palettes; the choice is stored in localStorage.
+- **Platform bill**: the footer link opens the DeepSeek platform.
+- **Refresh**: every 60 seconds, and when the page becomes visible or the window gains focus.
 
 ## Cost model
 
-| model | cache hit (off/peak) | cache miss (off/peak) | output (off/peak) |
+| Model | Cache hit (off/peak) | Cache miss (off/peak) | Output (off/peak) |
 | --- | --- | --- | --- |
 | `deepseek-flash` | 0.02 / 0.04 | 1 / 2 | 4 / 8 |
 | `deepseek-v4-pro` | 0.15 / 0.30 | 4.5 / 9 | 13.5 / 27 |
 
 CNY per 1M tokens. Cache writes are charged at the miss price. Unknown model names fall back to the flash price.
 
-These are estimates. Known sources of error: days before 2026-09-29 use the older flat list price (10–20% off); usage from other clients sharing the same API key is not in the DSH logs; token counts come from the `usage` field and differ from the platform's numbers by about 1%.
+Values are estimates; actual billing follows the platform. Main sources of deviation:
+
+- Days before 2026-09-29 use the earlier flat price (0.05 / 1.5 / 4.5) and differ from the actual bill by 10–20%;
+- Usage of the same API key by other clients is not present in DSH logs and cannot be counted;
+- Token counts come from the `usage` field and differ from platform accounting by about 1%.
 
 ## Data and privacy
 
-Reads `$DSH_HOME/sessions/**/session.jsonl.zstd` and `session.v4.jsonl.zstd`.
+Reads:
 
-Writes `$DSH_HOME/storages/dsh-usage-heatmap/ledger.json` (per-log parse cache) and `history.json` (daily totals).
+```
+$DSH_HOME/sessions/**/session.jsonl.zstd
+$DSH_HOME/sessions/**/session.v4.jsonl.zstd
+```
 
-The browser only calls the local `GET /api/usage-heatmap` route. No external requests, no key reads.
+Writes:
+
+```
+$DSH_HOME/storages/dsh-usage-heatmap/ledger.json    # per-log parse cache
+$DSH_HOME/storages/dsh-usage-heatmap/history.json   # daily totals
+```
+
+The browser only calls the local `GET /api/usage-heatmap` route and makes no external requests. The plugin does not read or display API keys.
+
+Uninstall: remove the entry from the Plugins page, then delete the two files above. Keeping them is harmless and the history is reused after reinstalling.
 
 ## Limitations
 
-- Only counts calls present in DSH session logs.
-- The color scale is relative to the largest day in the viewed month; months are not directly comparable.
-- Not rendered in the 56px rail.
-- The sidebar foot is shared by every footer plugin (the plugin market is one of them), so the card cannot be fully detached from it — only spacing and a divider separate them.
-- Depends on the `sidebar.footer.action` slot and the 0.2.x session log format; a major DSH upgrade may require changes.
+- Only calls present in DSH session logs are counted.
+- The color scale is relative to the maximum of the viewed month; months are not directly comparable.
+- Not rendered when the sidebar is collapsed to the 56px rail.
+- The sidebar foot area is shared by all footer plugins (the plugin market included) and cannot be fully separated; spacing and a divider are the only separation.
+- Depends on the `sidebar.footer.action` slot and the 0.2.x session log format; a major DSH upgrade may require adaptation.
 
 ## Development
 
-No build step. `index.js` is the host half (log scan, aggregation, HTTP route), `client.js` the browser half (card, calendar, detail). Syntax check:
+```
+index.js             host half: log scan, daily aggregation, /api/usage-heatmap
+client.js            browser half: sidebar card, calendar, day detail
+cordis.patch.yml     plugin row declaration
+locale/{zh,en}.json  plugin page title and description
+docs/DETAIL.md       plugin page detail document
+```
+
+No build step; both JS files are loaded directly. Syntax check after changes:
 
 ```sh
 node --check index.js
 node --check client.js
 ```
 
-Host changes need a DSH restart; client changes need a page refresh.
+Host changes require a DSH restart; client changes only require a page refresh.
 
 ## License
 
