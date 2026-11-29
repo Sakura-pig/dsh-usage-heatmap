@@ -22,7 +22,7 @@ This one does a single thing: a sidebar calendar that matches the bill, with bot
 
 **Cost follows the official price list, peak and off-peak apart.** CNY, `deepseek-flash` at 0.02 / 1 / 4 per 1M tokens (off-peak, peak is double), `deepseek-v4-pro` at 0.15 / 4.5 / 13.5. Peak is Beijing time Mon–Fri 09:00–12:00 and 14:00–18:00; weekends and Chinese public holidays in 2026 are off-peak. Days before 2026-09-29 use that period's flat price.
 
-Cross-checked against the platform bill: November showed 954.7M tokens and ¥43.5 against the platform's 910.7M and ¥43.1 at the time.
+Cross-checked against the platform bill at one point in time: 915M tokens and ¥42.4 here, 910.7M and ¥43.1 on the platform, a 1–2% gap.
 
 **Deduplication at the event level.** One API call can be persisted in both the legacy log and its v4 copy, and DSH's fork/seed sessions replay the parent's history into the child log. Records are identified by `(time, model, usage)`; about 6,700 of 8,400 records turn out to be duplicates. Without this, a single day could read six times too high.
 
