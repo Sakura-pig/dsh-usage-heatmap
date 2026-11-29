@@ -1,0 +1,594 @@
+/**
+ * Usage heatmap (browser half).
+ *
+ * A month-calendar heat map for the left sidebar: one square per day with the day
+ * number, colored by the chosen dimension (tokens or estimated CNY). Selecting a
+ * day swaps the grid for that day's models and cost. Data comes from the host half
+ * at `GET /api/usage-heatmap`; nothing is uploaded.
+ */
+
+window.__ModuleLoader__.load({
+  id: '@local/dsh-usage-heatmap',
+  factory(require) {
+    const React = require('react')
+    const { useCallback, useEffect, useMemo, useState } = React
+    const h = React.createElement
+
+    const SLOT = 'sidebar.footer.action'
+    const ENTRY = 'usage-heatmap'
+    const STORAGE_PALETTE = 'dsh-usage-heatmap.palette'
+    const STORAGE_COLLAPSED = 'dsh-usage-heatmap.collapsed'
+    const PLATFORM_URL = 'https://platform.deepseek.com/usage'
+
+    const STRINGS = {
+      zh: {
+        title: '用量热力图',
+        metricToken: 'Token',
+        metricCost: '金额',
+        today: '今日',
+        week: '近7天',
+        month: '近30天',
+        less: '少',
+        more: '多',
+        noData: '本月无记录',
+        back: '‹ 返回',
+        requests: '次调用',
+        noDay: '当日没有用量记录',
+        loading: '正在聚合本地会话日志…',
+        failed: '读取失败',
+        retry: '重试',
+        palette: '切换配色',
+        prevMonth: '上个月',
+        nextMonth: '下个月',
+        prevDay: '前一天',
+        nextDay: '后一天',
+        refresh: '刷新',
+        updated: '更新于',
+        platform: '详细内容查询 DeepSeek 开放平台',
+        other: '其他模型',
+        collapse: '收起热力图',
+        expand: '展开热力图',
+      },
+      en: {
+        title: 'Usage heatmap',
+        metricToken: 'Tokens',
+        metricCost: 'Cost',
+        today: 'Today',
+        week: '7 days',
+        month: '30 days',
+        less: 'Less',
+        more: 'More',
+        noData: 'No records this month',
+        back: '‹ Back',
+        requests: 'calls',
+        noDay: 'No usage on this day',
+        loading: 'Aggregating local session logs…',
+        failed: 'Read failed',
+        retry: 'Retry',
+        palette: 'Switch palette',
+        prevMonth: 'Previous month',
+        nextMonth: 'Next month',
+        prevDay: 'Previous day',
+        nextDay: 'Next day',
+        refresh: 'Refresh',
+        updated: 'Updated',
+        platform: 'See DeepSeek Platform for full details',
+        other: 'Other models',
+        collapse: 'Collapse heatmap',
+        expand: 'Expand heatmap',
+      },
+    }
+
+    /** Data colors are artwork: fixed per palette, independent of the theme. */
+    const PALETTES = [
+      { id: 'green', colors: ['rgba(22,163,74,0.16)', 'rgba(22,163,74,0.36)', 'rgba(22,163,74,0.58)', 'rgba(22,163,74,0.80)', '#15803d'] },
+      { id: 'blue', colors: ['rgba(37,99,235,0.16)', 'rgba(37,99,235,0.36)', 'rgba(37,99,235,0.58)', 'rgba(37,99,235,0.80)', '#1d4ed8'] },
+      { id: 'violet', colors: ['rgba(139,92,246,0.16)', 'rgba(139,92,246,0.36)', 'rgba(139,92,246,0.58)', 'rgba(139,92,246,0.82)', '#6d28d9'] },
+      { id: 'amber', colors: ['rgba(245,158,11,0.18)', 'rgba(245,158,11,0.40)', 'rgba(245,158,11,0.62)', 'rgba(245,158,11,0.85)', '#b45309'] },
+    ]
+
+    const readLang = (locale) => {
+      try {
+        const active = locale?.getLocale?.()?.active
+        if (typeof active === 'string' && active !== '') return active.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+      } catch {
+        /* a missing locale service falls back to the browser preference */
+      }
+      return typeof navigator !== 'undefined' && /^zh/i.test(navigator.language ?? '') ? 'zh' : 'en'
+    }
+
+    const pad2 = (value) => String(value).padStart(2, '0')
+    const money = (value) => (value <= 0 ? '¥0.00' : value >= 100 ? '¥' + value.toFixed(0) : value >= 1 ? '¥' + value.toFixed(2) : '¥' + value.toFixed(3))
+    const tokens = (value) => {
+      if (value >= 1e9) return (value / 1e9).toFixed(2) + 'B'
+      if (value >= 1e6) return (value / 1e6).toFixed(2) + 'M'
+      if (value >= 1e3) return (value / 1e3).toFixed(1) + 'K'
+      return String(Math.round(value))
+    }
+
+    const todayKey = () => {
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+      } catch {
+        return new Date().toISOString().slice(0, 10)
+      }
+    }
+    const shiftDate = (date, delta) => {
+      const next = new Date(date + 'T00:00:00Z')
+      next.setUTCDate(next.getUTCDate() + delta)
+      return next.toISOString().slice(0, 10)
+    }
+    const readStored = (key, fallback) => {
+      try {
+        const value = window.localStorage.getItem(key)
+        return value === null || value === '' ? fallback : value
+      } catch {
+        return fallback
+      }
+    }
+    const writeStored = (key, value) => {
+      try {
+        window.localStorage.setItem(key, value)
+      } catch {
+        /* private mode: keep the in-memory choice */
+      }
+    }
+
+    const STYLE = `
+      [data-dsh-uhm] { box-sizing: border-box; width: 100%; margin: 2px 0 4px; padding: 2px 8px 6px; display: flex; flex-direction: column; gap: 3px; color: var(--dsw-alias-label-primary); font: inherit; }
+      [data-dsh-uhm] * { box-sizing: border-box; }
+      .uhm-head { display: flex; align-items: center; gap: 2px; min-height: 18px; }
+      .uhm-title { font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-secondary); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; background: transparent; border: none; padding: 0; text-align: left; font-family: inherit; }
+      .uhm-title:hover { color: var(--dsw-alias-label-primary); }
+      .uhm-icon { width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px; background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; color: var(--dsw-alias-label-secondary); flex: none; }
+      .uhm-icon:hover { background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.12)); color: var(--dsw-alias-label-primary); }
+      .uhm-bar { display: flex; align-items: center; gap: 2px; }
+      .uhm-month { font-size: 12.5px; font-weight: 600; padding: 0 2px; border-radius: 4px; cursor: pointer; }
+      .uhm-month:hover { color: var(--dsw-alias-label-primary); }
+      .uhm-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center; gap: 2px; margin-top: 0; }
+      .uhm-wd { font-size: 9.5px; line-height: 12px; text-align: center; color: var(--dsw-alias-label-secondary); opacity: 0.75; }
+      .uhm-cell { position: relative; aspect-ratio: 1 / 1; width: 100%; max-width: 28px; padding: 0; border: 1px solid transparent; border-radius: 3px; background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.1)); cursor: pointer; display: flex; align-items: flex-start; justify-content: flex-start; }
+      .uhm-cell span { font-size: 9.5px; line-height: 1; padding: 2px 0 0 3px; font-variant-numeric: tabular-nums; pointer-events: none; }
+      .uhm-cell[data-empty='true'] { background: transparent; cursor: default; border-color: transparent; }
+      .uhm-cell[data-today='true'] { border-color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.6)); }
+      .uhm-cell:hover { outline: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.5)); outline-offset: 1px; }
+      .uhm-legend { display: flex; align-items: center; justify-content: flex-end; gap: 2px; font-size: 9px; line-height: 10px; color: var(--dsw-alias-label-secondary); }
+      .uhm-week { margin-top: 2px; }
+      .uhm-week-cell { max-width: 26px; }
+      .uhm-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+      .uhm-sum { display: flex; gap: 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .uhm-sum b { color: var(--dsw-alias-label-primary); font-weight: 600; }
+      .uhm-detail { display: flex; flex-direction: column; gap: 4px; }
+      .uhm-dhead { display: flex; align-items: center; gap: 6px; }
+      .uhm-back { padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-primary); font-size: 11.5px; cursor: pointer; font-family: inherit; }
+      .uhm-date { font-size: 12.5px; font-weight: 600; }
+      .uhm-dtot { font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+      .uhm-rows { display: flex; flex-direction: column; gap: 2px; }
+      .uhm-row { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+      .uhm-row .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
+      .uhm-row .t { color: var(--dsw-alias-label-secondary); }
+      .uhm-row .c { color: var(--dsw-alias-label-primary); font-weight: 600; }
+      .uhm-state { font-size: 11px; color: var(--dsw-alias-label-secondary); padding: 4px 0; text-align: center; }
+      .uhm-state[data-error='true'] { color: var(--dsw-alias-state-error-primary, #ef4444); }
+      .uhm-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9.5px; line-height: 12px; color: var(--dsw-alias-label-secondary); }
+      .uhm-link { color: var(--dsw-alias-label-secondary); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .uhm-link:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
+      .uhm-refresh { padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 9.5px; cursor: pointer; font-family: inherit; white-space: nowrap; }
+      .uhm-refresh:hover { color: var(--dsw-alias-label-primary); }
+      div:has(> [data-slot="${SLOT}"]):has([data-dsh-uhm]) { flex-wrap: wrap; align-items: stretch; row-gap: 0; }
+      [data-slot="${SLOT}"]:has([data-dsh-uhm]) { flex: 1 1 100%; min-width: 0; }
+      [data-slot="${SLOT}"]:has([data-dsh-uhm]) + [data-slot="${SLOT}"] { padding-top: 2px; }
+    `
+
+    const Style = () => h('style', { 'data-dsh-uhm-style': '' }, STYLE)
+
+    /** Calendar cells for one month, Monday first, padded to whole weeks. */
+    const monthCells = (year, monthIndex) => {
+      const first = new Date(Date.UTC(year, monthIndex, 1))
+      const offset = (first.getUTCDay() + 6) % 7
+      const count = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate()
+      const cells = []
+      for (let i = 0; i < offset; i += 1) cells.push(null)
+      for (let day = 1; day <= count; day += 1) cells.push(`${year}-${pad2(monthIndex + 1)}-${pad2(day)}`)
+      while (cells.length % 7 !== 0) cells.push(null)
+      return cells
+    }
+
+    const navStyle = {
+      width: 16,
+      height: 16,
+      padding: 0,
+      border: 'none',
+      borderRadius: 3,
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary)',
+      cursor: 'pointer',
+      lineHeight: '1',
+      fontSize: 12,
+      fontFamily: 'inherit',
+      flex: 'none',
+    }
+
+    function HeatmapCard({ locale, wide }) {
+      const [lang, setLang] = useState(() => readLang(locale))
+      const [collapsed, setCollapsed] = useState(() => readStored(STORAGE_COLLAPSED, '0') === '1')
+      const [paletteIndex, setPaletteIndex] = useState(() => {
+        const stored = Number(readStored(STORAGE_PALETTE, '0'))
+        return Number.isFinite(stored) && stored >= 0 && stored < PALETTES.length ? stored : 0
+      })
+      const [state, setState] = useState({ status: 'loading', data: null, error: null })
+      const [selected, setSelected] = useState(null)
+      const [fromCollapsed, setFromCollapsed] = useState(false)
+      const [cursor, setCursor] = useState(null)
+
+      useEffect(() => {
+        if (locale === undefined || locale === null || typeof locale.subscribe !== 'function') return undefined
+        const unsubscribe = locale.subscribe(() => setLang(readLang(locale)))
+        return typeof unsubscribe === 'function' ? unsubscribe : undefined
+      }, [locale])
+
+      const load = useCallback(async () => {
+        try {
+          const response = await fetch('/api/usage-heatmap', { headers: { accept: 'application/json' } })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          const data = await response.json()
+          if (!data || data.ok !== true) throw new Error(data?.error ?? 'invalid payload')
+          setState({ status: 'ready', data, error: null })
+        } catch (error) {
+          setState((current) => ({
+            status: current.data === null ? 'error' : 'stale',
+            data: current.data,
+            error: error instanceof Error ? error.message : String(error),
+          }))
+        }
+      }, [])
+
+      useEffect(() => {
+        if (wide === false) return undefined
+        void load()
+        const timer = window.setInterval(() => void load(), 60000)
+        const onWake = () => {
+          if (document.visibilityState !== 'hidden') void load()
+        }
+        document.addEventListener('visibilitychange', onWake)
+        window.addEventListener('focus', onWake)
+        return () => {
+          window.clearInterval(timer)
+          document.removeEventListener('visibilitychange', onWake)
+          window.removeEventListener('focus', onWake)
+        }
+      }, [load, wide])
+
+      const t = STRINGS[lang] ?? STRINGS.en
+      const data = state.data
+      const dayMap = useMemo(() => {
+        const map = new Map()
+        for (const day of data?.days ?? []) map.set(day.date, day)
+        return map
+      }, [data])
+
+      const month = useMemo(() => {
+        if (cursor !== null) return cursor
+        const today = todayKey()
+        return { year: Number(today.slice(0, 4)), monthIndex: Number(today.slice(5, 7)) - 1 }
+      }, [cursor])
+
+      const valueOf = useCallback((day) => (day === undefined ? 0 : day.cost), [])
+
+      const cells = useMemo(() => monthCells(month.year, month.monthIndex), [month])
+      const max = Math.max(0, ...cells.filter(Boolean).map((date) => valueOf(dayMap.get(date))))
+      const level = (value) => {
+        if (value <= 0 || max <= 0) return 0
+        if (value >= max * 0.75) return 4
+        if (value >= max * 0.5) return 3
+        if (value >= max * 0.25) return 2
+        return 1
+      }
+
+      const palette = PALETTES[paletteIndex]
+      const today = todayKey()
+      const sumSince = (from) => {
+        let total = 0
+        for (const day of data?.days ?? []) if (day.date >= from && day.date <= today) total += valueOf(day)
+        return total
+      }
+      const shiftMonth = (delta) => {
+        const date = new Date(Date.UTC(month.year, month.monthIndex + delta, 1))
+        setCursor({ year: date.getUTCFullYear(), monthIndex: date.getUTCMonth() })
+      }
+      const toggleCollapsed = () => {
+        const next = !collapsed
+        setFromCollapsed(false)
+        // Collapsing always leaves the day detail behind, so re-expanding shows the month grid.
+        if (next) setSelected(null)
+        setCollapsed(next)
+        writeStored(STORAGE_COLLAPSED, next ? '1' : '0')
+      }
+      /** Leaving a day detail that was opened from the collapsed strip returns to it. */
+      const closeDetail = () => {
+        setSelected(null)
+        if (fromCollapsed) {
+          setFromCollapsed(false)
+          setCollapsed(true)
+          writeStored(STORAGE_COLLAPSED, '1')
+        }
+      }
+
+      if (wide === false) return null
+
+      const header = h(
+        'div',
+        { className: 'uhm-head' },
+        h(
+          'button',
+          { type: 'button', className: 'uhm-title', title: collapsed ? t.expand : t.collapse, onClick: toggleCollapsed },
+          (collapsed ? '▸ ' : '▾ ') + t.title,
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'uhm-icon',
+            title: t.palette,
+            'aria-label': t.palette,
+            onClick: () => {
+              const next = (paletteIndex + 1) % PALETTES.length
+              setPaletteIndex(next)
+              writeStored(STORAGE_PALETTE, String(next))
+            },
+          },
+          h('span', {
+            style: { width: 10, height: 10, borderRadius: 3, display: 'inline-block', background: palette.colors[4] },
+          }),
+        ),
+      )
+
+      const summary = h(
+        'div',
+        { className: 'uhm-sum' },
+        h('span', null, t.today + ' ', h('b', null, money(valueOf(dayMap.get(today))))),
+        h('span', null, t.week + ' ', h('b', null, money(sumSince(shiftDate(today, -6))))),
+        h('span', null, t.month + ' ', h('b', null, money(sumSince(shiftDate(today, -29))))),
+      )
+
+      if (collapsed) {
+        const weekdayOffset = (new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7
+        const weekDates = Array.from({ length: 7 }, (_, index) => shiftDate(today, index - weekdayOffset))
+        const weekMax = Math.max(0, ...weekDates.map((date) => valueOf(dayMap.get(date))))
+        const weekWeekdays = lang === 'zh' ? ['一', '二', '三', '四', '五', '六', '日'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']
+        const strip = weekWeekdays.map((label, index) => h('span', { key: 'wd' + index, className: 'uhm-wd' }, label))
+        weekDates.forEach((date) => {
+          const day = dayMap.get(date)
+          const value = valueOf(day)
+          const weekLevel = value <= 0 || weekMax <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((value / weekMax) * 4)))
+          const future = date > today
+          strip.push(
+            h(
+              'button',
+              {
+                key: date,
+                type: 'button',
+                className: 'uhm-cell uhm-week-cell',
+                'data-today': date === today ? 'true' : 'false',
+                title: date + ' · ' + money(value),
+                disabled: future,
+                'aria-label': date + ' ' + money(value),
+                style: {
+                  background: value <= 0 ? undefined : palette.colors[weekLevel - 1],
+                  color: weekLevel >= 2 ? 'rgba(255,255,255,0.92)' : 'var(--dsw-alias-label-secondary)',
+                  opacity: future ? 0.4 : 1,
+                  cursor: future ? 'default' : 'pointer',
+                },
+                onClick: () => {
+                  if (future) return
+                  setFromCollapsed(true)
+                  setCollapsed(false)
+                  writeStored(STORAGE_COLLAPSED, '0')
+                  setSelected(date)
+                },
+              },
+              h('span', null, String(Number(date.slice(8, 10)))),
+            ),
+          )
+        })
+        const legend = h(
+          'div',
+          { className: 'uhm-legend' },
+          h('span', null, t.less),
+          ...palette.colors.map((color, index) => h('i', { key: 'l' + index, style: { background: color } })),
+          h('span', null, t.more),
+        )
+        return h('div', { 'data-dsh-uhm': '' }, h(Style), header, h('div', { className: 'uhm-grid uhm-week' }, strip), legend, summary)
+      }
+
+      const toolbar = h(
+        'div',
+        { className: 'uhm-bar' },
+        h(
+          'button',
+          { type: 'button', style: navStyle, title: t.prevMonth, 'aria-label': t.prevMonth, onClick: () => shiftMonth(-1) },
+          '‹',
+        ),
+        h(
+          'span',
+          {
+            className: 'uhm-month',
+            role: 'button',
+            tabIndex: 0,
+            title: t.today,
+            onClick: () => setCursor(null),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' || event.key === ' ') setCursor(null)
+            },
+          },
+          lang === 'zh' ? `${month.year}年${month.monthIndex + 1}月` : `${month.year}-${pad2(month.monthIndex + 1)}`,
+        ),
+        h(
+          'button',
+          { type: 'button', style: navStyle, title: t.nextMonth, 'aria-label': t.nextMonth, onClick: () => shiftMonth(1) },
+          '›',
+        ),
+      )
+
+      let body
+      if (state.status === 'loading') {
+        body = h('div', { className: 'uhm-state' }, t.loading)
+      } else if (state.status === 'error') {
+        body = h(
+          'div',
+          { className: 'uhm-state', 'data-error': 'true' },
+          h('div', null, t.failed + ': ' + state.error),
+          h('button', { type: 'button', className: 'uhm-refresh', onClick: () => void load() }, t.retry),
+        )
+      } else if (selected !== null) {
+        const day = dayMap.get(selected)
+        const rows = []
+        if (day !== undefined) {
+          for (const model of day.models.slice(0, 7)) {
+            rows.push(
+              h(
+                'div',
+                { className: 'uhm-row', key: model.model },
+                h('span', { className: 'n', title: model.model }, model.model),
+                h('span', { className: 't' }, tokens(model.tokens)),
+                h('span', { className: 'c' }, money(model.cost)),
+              ),
+            )
+          }
+          if (day.models.length > 7) {
+            const rest = day.models.slice(7)
+            rows.push(
+              h(
+                'div',
+                { className: 'uhm-row', key: '__other' },
+                h('span', { className: 'n' }, t.other + ' ×' + rest.length),
+                h('span', { className: 't' }, tokens(rest.reduce((sum, model) => sum + model.tokens, 0))),
+                h('span', { className: 'c' }, money(rest.reduce((sum, model) => sum + model.cost, 0))),
+              ),
+            )
+          }
+        }
+        const shiftSelected = (delta) => {
+          const next = shiftDate(selected, delta)
+          setSelected(next)
+          setCursor({ year: Number(next.slice(0, 4)), monthIndex: Number(next.slice(5, 7)) - 1 })
+        }
+        body = h(
+          'div',
+          { className: 'uhm-detail' },
+          h(
+            'div',
+            { className: 'uhm-dhead' },
+            h('button', { type: 'button', className: 'uhm-back', onClick: closeDetail }, t.back),
+          ),
+          h(
+            'div',
+            { className: 'uhm-dhead' },
+            h(
+              'button',
+              { type: 'button', style: navStyle, title: t.prevDay, 'aria-label': t.prevDay, onClick: () => shiftSelected(-1) },
+              '‹',
+            ),
+            h('span', { className: 'uhm-date' }, selected),
+            h(
+              'button',
+              { type: 'button', style: navStyle, title: t.nextDay, 'aria-label': t.nextDay, onClick: () => shiftSelected(1) },
+              '›',
+            ),
+          ),
+          day === undefined
+            ? h('div', { className: 'uhm-state' }, t.noDay)
+            : h(
+                'div',
+                { className: 'uhm-dtot' },
+                tokens(day.tokens) + ' tokens · ' + money(day.cost) + ' · ' + day.requests + ' ' + t.requests,
+              ),
+          day === undefined ? null : h('div', { className: 'uhm-rows' }, rows),
+        )
+      } else {
+        const grid = []
+        const weekdays = lang === 'zh' ? ['一', '二', '三', '四', '五', '六', '日'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']
+        weekdays.forEach((label, index) => grid.push(h('span', { key: 'wd' + index, className: 'uhm-wd' }, label)))
+        let hasAny = false
+        cells.forEach((date, index) => {
+          if (date === null) {
+            grid.push(h('span', { key: 'e' + index, className: 'uhm-cell', 'data-empty': 'true' }))
+            return
+          }
+          const day = dayMap.get(date)
+          const value = valueOf(day)
+          if (value > 0) hasAny = true
+          const cellLevel = level(value)
+          grid.push(
+            h(
+              'button',
+              {
+                key: date,
+                type: 'button',
+                className: 'uhm-cell',
+                'data-today': date === today ? 'true' : 'false',
+                style: {
+                  background: value <= 0 ? undefined : palette.colors[cellLevel - 1],
+                  color: cellLevel >= 2 ? 'rgba(255,255,255,0.92)' : 'var(--dsw-alias-label-secondary)',
+                },
+                title: date + ' · ' + money(value) + (day === undefined ? '' : ' · ' + tokens(day.tokens) + ' tokens · ' + day.requests + ' ' + t.requests),
+                disabled: date > today,
+                'aria-label': date + ' ' + money(value),
+                onClick: () => {
+                  if (date > today) return
+                  setSelected(date)
+                },
+              },
+              h('span', null, String(Number(date.slice(8, 10)))),
+            ),
+          )
+        })
+        const legend = h(
+          'div',
+          { className: 'uhm-legend' },
+          h('span', null, t.less),
+          ...palette.colors.map((color, index) => h('i', { key: 'l' + index, style: { background: color } })),
+          h('span', null, t.more),
+        )
+        body = h(
+          'div',
+          null,
+          h('div', { className: 'uhm-grid' }, grid),
+          hasAny ? null : h('div', { className: 'uhm-state' }, t.noData),
+          legend,
+        )
+      }
+
+      const updated = new Date(data?.generatedAt ?? Date.now()).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+
+      const foot = h(
+        'div',
+        { className: 'uhm-foot' },
+        h('a', { className: 'uhm-link', href: PLATFORM_URL, target: '_blank', rel: 'noreferrer noopener' }, t.platform),
+        h(
+          'button',
+          { type: 'button', className: 'uhm-refresh', onClick: () => void load(), title: t.refresh },
+          state.status === 'stale' ? t.failed : t.updated + ' ' + updated,
+        ),
+      )
+
+      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, selected === null ? toolbar : null, body, summary, foot)
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        const locale = ctx.get?.('locale')
+        ctx.slots.inject(SLOT, () =>
+          ctx.slots.register(
+            { name: SLOT, id: ENTRY, order: 1, label: '用量热力图' },
+            (props) => h(HeatmapCard, { ...props, locale }),
+          ),
+        )
+      },
+    }
+  },
+})

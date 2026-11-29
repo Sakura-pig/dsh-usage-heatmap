@@ -1,0 +1,4 @@
+- insert:
+    - id: usage-heatmap
+      name: '@local/dsh-usage-heatmap'
+      config: {}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "用量热力图",
+    "description": "左侧栏月份日历热力图：按 Token 或人民币估算金额为每日着色，点选某天查看分模型明细；数据取自本机会话日志。",
+    "detail": "docs/DETAIL.md"
+  }
+}
