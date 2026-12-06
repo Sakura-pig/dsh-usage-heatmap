@@ -30,6 +30,11 @@ window.__ModuleLoader__.load({
         month: '近30天',
         less: '少',
         more: '多',
+        tokenOnly: '仅token',
+        plan: '套餐',
+        selfHosted: '自部署',
+        unpriced: '未定价',
+        estimate: '估算',
         noData: '本月无记录',
         back: '‹ 返回',
         requests: '次调用',
@@ -58,6 +63,11 @@ window.__ModuleLoader__.load({
         month: '30 days',
         less: 'Less',
         more: 'More',
+        tokenOnly: 'tokens only',
+        plan: 'plan',
+        selfHosted: 'self-hosted',
+        unpriced: 'unpriced',
+        estimate: 'estimate',
         noData: 'No records this month',
         back: '‹ Back',
         requests: 'calls',
@@ -98,7 +108,24 @@ window.__ModuleLoader__.load({
     }
 
     const pad2 = (value) => String(value).padStart(2, '0')
-    const money = (value) => (value <= 0 ? '¥0.00' : value >= 100 ? '¥' + value.toFixed(0) : value >= 1 ? '¥' + value.toFixed(2) : '¥' + value.toFixed(3))
+    const CURRENCY_SYMBOL = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: 'JP¥', HKD: 'HK$' }
+    const amount = (value) => (value >= 100 ? value.toFixed(0) : value >= 1 ? value.toFixed(2) : value.toFixed(3))
+    const moneyOf = (cost) =>
+      cost === null || cost === undefined ? '' : (CURRENCY_SYMBOL[cost.currency] ?? cost.currency + ' ') + amount(cost.amount)
+    const costsText = (costs) =>
+      Object.entries(costs ?? {})
+        .filter(([, value]) => Number.isFinite(value) && value > 0)
+        .map(([currency, value]) => (CURRENCY_SYMBOL[currency] ?? currency + ' ') + amount(value))
+        .join(' · ')
+    const cellLabel = (date, day, onlyLabel) => {
+      const parts = [date, tokens(day?.tokens ?? 0)]
+      const money = costsText(day?.costs)
+      if (money !== '') parts.push(money)
+      if ((day?.tokenOnlyTokens ?? 0) > 0 && (day?.tokens ?? 0) > 0) {
+        parts.push(onlyLabel + ' ' + Math.round((day.tokenOnlyTokens / day.tokens) * 100) + '%')
+      }
+      return parts.join(' · ')
+    }
     const tokens = (value) => {
       if (value >= 1e9) return (value / 1e9).toFixed(2) + 'B'
       if (value >= 1e6) return (value / 1e6).toFixed(2) + 'M'
@@ -156,7 +183,7 @@ window.__ModuleLoader__.load({
       .uhm-week { margin-top: 2px; }
       .uhm-week-cell { max-width: 26px; }
       .uhm-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
-      .uhm-sum { display: flex; gap: 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .uhm-sum { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
       .uhm-sum b { color: var(--dsw-alias-label-primary); font-weight: 600; }
       .uhm-detail { display: flex; flex-direction: column; gap: 4px; }
       .uhm-dhead { display: flex; align-items: center; gap: 6px; }
@@ -273,7 +300,7 @@ window.__ModuleLoader__.load({
         return { year: Number(today.slice(0, 4)), monthIndex: Number(today.slice(5, 7)) - 1 }
       }, [cursor])
 
-      const valueOf = useCallback((day) => (day === undefined ? 0 : day.cost), [])
+      const valueOf = useCallback((day) => (day === undefined ? 0 : day.tokens), [])
 
       const cells = useMemo(() => monthCells(month.year, month.monthIndex), [month])
       const max = Math.max(0, ...cells.filter(Boolean).map((date) => valueOf(dayMap.get(date))))
@@ -286,11 +313,56 @@ window.__ModuleLoader__.load({
       }
 
       const palette = PALETTES[paletteIndex]
+
+      /** Tokens per provider within the viewed month, used for plan-quota percentages. */
+      const monthProviderTokens = useMemo(() => {
+        const map = new Map()
+        const prefix = `${month.year}-${pad2(month.monthIndex + 1)}`
+        for (const day of data?.days ?? []) {
+          if (!day.date.startsWith(prefix)) continue
+          for (const model of day.models) map.set(model.provider, (map.get(model.provider) ?? 0) + model.tokens)
+        }
+        return map
+      }, [data, month])
+
+      /** Right-hand detail text: an amount when priced, otherwise the reason it is missing. */
+      const badgeFor = (model) => {
+        if (model === undefined) return ''
+        if (model.kind === 'subscription') {
+          const quota = data?.plans?.[model.provider]?.quotaTokensPerMonth
+          if (quota) {
+            const used = monthProviderTokens.get(model.provider) ?? 0
+            return t.plan + ' ' + Math.round((used / quota) * 100) + '%'
+          }
+          return t.plan
+        }
+        if (model.kind === 'self-hosted') return t.selfHosted
+        if (model.quality === 'none' || model.cost === null) return t.unpriced
+        if (model.quality === 'reference') return t.estimate
+        return ''
+      }
       const today = todayKey()
+      /** Tokens, per-currency money and token-only volume over a closed date range. */
       const sumSince = (from) => {
-        let total = 0
-        for (const day of data?.days ?? []) if (day.date >= from && day.date <= today) total += valueOf(day)
+        const total = { tokens: 0, tokenOnly: 0, costs: {} }
+        for (const day of data?.days ?? []) {
+          if (day.date < from || day.date > today) continue
+          total.tokens += day.tokens
+          total.tokenOnly += day.tokenOnlyTokens ?? 0
+          for (const [currency, value] of Object.entries(day.costs ?? {})) {
+            total.costs[currency] = (total.costs[currency] ?? 0) + value
+          }
+        }
         return total
+      }
+      const rangeLabel = (total) => {
+        const parts = [tokens(total.tokens)]
+        const money = costsText(total.costs)
+        if (money !== '') parts.push(money)
+        if (total.tokenOnly > 0 && total.tokens > 0) {
+          parts.push(t.tokenOnly + ' ' + Math.round((total.tokenOnly / total.tokens) * 100) + '%')
+        }
+        return parts.join(' · ')
       }
       const shiftMonth = (delta) => {
         const date = new Date(Date.UTC(month.year, month.monthIndex + delta, 1))
@@ -346,9 +418,9 @@ window.__ModuleLoader__.load({
       const summary = h(
         'div',
         { className: 'uhm-sum' },
-        h('span', null, t.today + ' ', h('b', null, money(valueOf(dayMap.get(today))))),
-        h('span', null, t.week + ' ', h('b', null, money(sumSince(shiftDate(today, -6))))),
-        h('span', null, t.month + ' ', h('b', null, money(sumSince(shiftDate(today, -29))))),
+        h('span', null, t.today + ' ', h('b', null, rangeLabel(sumSince(today)))),
+        h('span', null, t.week + ' ', h('b', null, rangeLabel(sumSince(shiftDate(today, -6))))),
+        h('span', null, t.month + ' ', h('b', null, rangeLabel(sumSince(shiftDate(today, -29))))),
       )
 
       if (collapsed) {
@@ -370,9 +442,9 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'uhm-cell uhm-week-cell',
                 'data-today': date === today ? 'true' : 'false',
-                title: date + ' · ' + money(value),
+                title: cellLabel(date, day, t.tokenOnly),
                 disabled: future,
-                'aria-label': date + ' ' + money(value),
+                'aria-label': date + ' ' + tokens(value),
                 style: {
                   background: value <= 0 ? undefined : palette.colors[weekLevel - 1],
                   color: weekLevel >= 2 ? 'rgba(255,255,255,0.92)' : 'var(--dsw-alias-label-secondary)',
@@ -451,7 +523,7 @@ window.__ModuleLoader__.load({
                 { className: 'uhm-row', key: model.model },
                 h('span', { className: 'n', title: model.model }, model.model),
                 h('span', { className: 't' }, tokens(model.tokens)),
-                h('span', { className: 'c' }, money(model.cost)),
+                h('span', { className: 'c' }, model.cost === null ? badgeFor(model) : moneyOf(model.cost)),
               ),
             )
           }
@@ -463,7 +535,15 @@ window.__ModuleLoader__.load({
                 { className: 'uhm-row', key: '__other' },
                 h('span', { className: 'n' }, t.other + ' ×' + rest.length),
                 h('span', { className: 't' }, tokens(rest.reduce((sum, model) => sum + model.tokens, 0))),
-                h('span', { className: 'c' }, money(rest.reduce((sum, model) => sum + model.cost, 0))),
+                h('span', { className: 'c' }, (() => {
+                  const restCosts = {}
+                  for (const model of rest) {
+                    if (model.cost === null) continue
+                    restCosts[model.cost.currency] = (restCosts[model.cost.currency] ?? 0) + model.cost.amount
+                  }
+                  const text = costsText(restCosts)
+                  return text !== '' ? text : badgeFor(rest[0])
+                })()),
               ),
             )
           }
@@ -501,7 +581,16 @@ window.__ModuleLoader__.load({
             : h(
                 'div',
                 { className: 'uhm-dtot' },
-                tokens(day.tokens) + ' tokens · ' + money(day.cost) + ' · ' + day.requests + ' ' + t.requests,
+                tokens(day.tokens) +
+                  ' tokens' +
+                  (costsText(day.costs) !== '' ? ' · ' + costsText(day.costs) : '') +
+                  ((day.tokenOnlyTokens ?? 0) > 0 && day.tokens > 0
+                    ? ' · 仅token ' + Math.round((day.tokenOnlyTokens / day.tokens) * 100) + '%'
+                    : '') +
+                  ' · ' +
+                  day.requests +
+                  ' ' +
+                  t.requests,
               ),
           day === undefined ? null : h('div', { className: 'uhm-rows' }, rows),
         )
@@ -531,9 +620,9 @@ window.__ModuleLoader__.load({
                   background: value <= 0 ? undefined : palette.colors[cellLevel - 1],
                   color: cellLevel >= 2 ? 'rgba(255,255,255,0.92)' : 'var(--dsw-alias-label-secondary)',
                 },
-                title: date + ' · ' + money(value) + (day === undefined ? '' : ' · ' + tokens(day.tokens) + ' tokens · ' + day.requests + ' ' + t.requests),
+                title: cellLabel(date, day, t.tokenOnly) + (day === undefined ? '' : ' · ' + day.requests + ' ' + t.requests),
                 disabled: date > today,
-                'aria-label': date + ' ' + money(value),
+                'aria-label': date + ' ' + tokens(value),
                 onClick: () => {
                   if (date > today) return
                   setSelected(date)

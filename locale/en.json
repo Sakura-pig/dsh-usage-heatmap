@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Usage heatmap",
-    "description": "Month-calendar heat map in the sidebar: color each day by tokens or estimated CNY spend, and select a day to see per-model detail. Read from local session logs.",
+    "description": "Month-calendar heat map in the sidebar: color each day by tokens, estimate money per model source, and fall back to tokens when a source has no price. Select a day for per-model detail.",
     "detail": "docs/DETAIL.md"
   }
 }

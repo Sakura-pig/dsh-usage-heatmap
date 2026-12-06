@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-usage-heatmap",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Sidebar month-calendar heatmap of local DSH token and CNY spend, with token/cost coloring and per-day model detail.",

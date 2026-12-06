@@ -16,9 +16,19 @@ This plugin targets the 0.2.x log format and contains no legacy branch.
 
 **Persistent sidebar card, two states.** Expanded it shows a month calendar; collapsed it shows one summary line plus the current week. It is placed below the workspace list and above the plugin market, and is not rendered when the sidebar is collapsed to the 56px rail.
 
-**The collapsed state shows the current week.** Monday to Sunday with weekday headers and day numbers, colored by cost, today outlined. Dates are derived from the current day, so the week advances automatically. Clicking a day expands the card and opens that day's detail.
+**The collapsed state shows the current week.** Monday to Sunday with weekday headers and day numbers, colored by tokens, today outlined. Dates are derived from the current day, so the week advances automatically. Clicking a day expands the card and opens that day's detail.
 
-**Cost follows the official price list with peak/off-peak split.** Currency is CNY. `deepseek-flash`: 0.02 cache hit, 1 cache miss, 4 output (CNY per 1M tokens, off-peak; peak is double). `deepseek-v4-pro`: 0.15 / 4.5 / 13.5. Peak hours are Beijing time Mon–Fri 09:00–12:00 and 14:00–18:00; weekends and Chinese public holidays in 2026 use off-peak prices. Days before 2026-09-29 use the flat price in effect at that time.
+**Money is resolved per model source.** Each (route, model) pair is priced in this order: configured provider override → configured model price → built-in price → unpriced. DeepSeek uses its official CNY list price with the peak/off-peak split (Beijing time Mon–Fri 09:00–12:00 and 14:00–18:00; weekends and 2026 Chinese public holidays use off-peak; days before 2026-09-29 use the flat price then in effect). Other vendors accumulate in their own billing currency; the panel does not convert currencies.
+
+**Unpriced sources degrade instead of inventing an amount.**
+
+| Case | Shown |
+| --- | --- |
+| Official or user-configured price | Tokens + amount |
+| Built-in reference price (non-DeepSeek) | Tokens + amount, marked "estimate" |
+| Subscription plan | Tokens, marked "plan" |
+| Self-hosted | Tokens, marked "self-hosted" |
+| Unknown model | Tokens, marked "unpriced" |
 
 Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 here, 910.7M and ¥43.1 on the platform, a 1–2% difference.
 
@@ -26,7 +36,7 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 **History is stored separately.** Daily totals are written to `history.json` and remain queryable after session logs are cleaned or rotated. An archived day is kept at the larger token total, so a temporarily unreadable log cannot overwrite existing data.
 
-**Per-day detail.** Total tokens, cost, call count, and per-model token and cost; `‹ date ›` steps by day and follows the month.
+**Per-day detail.** Total tokens, per-currency amounts, call count, and per-model tokens, amount and pricing state; `‹ date ›` steps by day and follows the month.
 
 **No external requests.** It reads local logs and writes two cache files. API keys are not present in session logs and are not read by the plugin.
 
@@ -61,20 +71,66 @@ If the card does not appear, first check that the plugin entry is enabled and sh
 - **Platform bill**: the footer link opens the DeepSeek platform.
 - **Refresh**: every 60 seconds, and when the page becomes visible or the window gains focus.
 
+## Configuration
+
+Add to `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (restart DSH after changing it):
+
+```yaml
+- id: usage-heatmap
+  config:
+    providers:
+      # relay: apply the list price with a 1.2x markup, no peak split
+      my-relay: { kind: relay, currency: CNY, scale: 1.2, peak: false }
+      # local inference: tokens only
+      local-vllm: { kind: self-hosted }
+      # subscription plan: tokens only
+      my-subscription: { kind: subscription }
+    prices:
+      'gpt-5*': { currency: USD, hit: 1.25, miss: 2.5, out: 10 }
+      'claude-*': { currency: USD, hit: 0.3, miss: 3, out: 15 }
+      'my-vendor-model': { currency: CNY, hit: 0.1, miss: 1, out: 2, provider: my-relay }
+```
+
+`prices` keys accept `prefix*`, `*suffix`, `*contains*` and exact names; values are cache-hit / cache-miss / output prices per 1M tokens. An optional `provider` limits an entry to one route. `providers` keys are the route names found in session logs (`deepseek-official`, `deepseek-account`, or custom pi-ai routes).
+
 ## Cost model
+
+### DeepSeek official (built in, CNY)
 
 | Model | Cache hit (off/peak) | Cache miss (off/peak) | Output (off/peak) |
 | --- | --- | --- | --- |
 | `deepseek-flash` | 0.02 / 0.04 | 1 / 2 | 4 / 8 |
 | `deepseek-v4-pro` | 0.15 / 0.30 | 4.5 / 9 | 13.5 / 27 |
 
-CNY per 1M tokens. Cache writes are charged at the miss price. Unknown model names fall back to the flash price.
+CNY per 1M tokens. Cache writes are charged at the miss price.
 
-Values are estimates; actual billing follows the platform. Main sources of deviation:
+### Other sources
 
-- Days before 2026-09-29 use the earlier flat price (0.05 / 1.5 / 4.5) and differ from the actual bill by 10–20%;
-- Usage of the same API key by other clients is not present in DSH logs and cannot be counted;
-- Token counts come from the `usage` field and differ from platform accounting by about 1%.
+Built-in reference prices (collected 2026-12-07, all shown as estimates):
+
+| Vendor | Models | Currency |
+| --- | --- | --- |
+| OpenAI | `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.6-sol/terra/luna` | USD |
+| Anthropic | `claude-fable-5.2`, `claude-opus-5.5`, `claude-sonnet-5.5`, `claude-haiku-5.5`, plus `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-4.5` | USD |
+| Zhipu | `glm-5.4/5.3/5.2`, `glm-5.3-flash(x)`, `glm-5.1`, `glm-4.7`, `glm-4.6v` | CNY |
+| Alibaba | `qwen4-max`, `qwen3.8-max`, `qwen3.7-plus`, `qwen3.8-flash` | CNY |
+| Moonshot | `kimi-k3.1-pro(-highspeed)`, `kimi-k3` | CNY |
+| ByteDance | `doubao-seed-2.1-pro/lite`, `doubao-seed-2.0-pro/mini` | CNY |
+| MiniMax | `minimax-m4`, `minimax-m3.1-flash`, `minimax-m3` | CNY |
+| Baidu | `ernie-5.5-flash` | CNY |
+
+Unknown models count tokens only. Gemini pricing could not be read from its official pages at collection time, so it is not built in; configure it through `prices`.
+
+Known accounting differences:
+
+- OpenAI and Anthropic cache writes are priced with their own rules (a separate write price; the miss price when unset);
+- Models with long-context tiers use the shortest-context tier;
+- Baidu's time-of-day pricing (08:00–22:00 peak) is not modelled; the off-peak price is used;
+- Reference prices go stale when vendors change them; for long-term use, put your own rates in `prices`.
+
+Amounts accumulate per billing currency: a single day may show both `¥` and `$`, with no conversion.
+
+Sources of deviation: actual billing may use discounts or contract rates; DeepSeek days before 2026-09-29 use the older flat price (10–20% off); usage of the same API key by other clients is absent from DSH logs; token accounting differs by about 1%; subscription and self-hosted routes have no per-token amount.
 
 ## Data and privacy
 

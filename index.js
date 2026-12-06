@@ -2,15 +2,16 @@
  * Usage heatmap (host half).
  *
  * Reads this machine's DSH session logs under `$DSH_HOME/sessions`, folds every
- * assistant usage record into per-day token and CNY aggregates, and serves them to
- * the browser client at `GET /api/usage-heatmap`.
+ * assistant usage record into per-day token and money aggregates, and serves them
+ * to the browser client at `GET /api/usage-heatmap`.
  *
  * Counting rules:
  * - A record is identified by (time, model, usage). The same API call can appear in
  *   a legacy log and its v4 copy, and a forked Session replays its parent's history
  *   into a new log; deduplicating by that key counts each call once.
- * - Money is an estimate from the official DeepSeek CNY price list with the
- *   peak / off-peak split.
+ * - Money is resolved per provider route and model. Routes without a price (local
+ *   servers, subscription plans, unknown vendors) contribute tokens only, so the
+ *   panel never invents an amount for them.
  * - Nothing leaves the machine: no network request is made from here.
  */
 
@@ -24,38 +25,125 @@ export const inject = ['webServer']
 /** Session files written by DSH: `session.jsonl.zstd` and `session.v4.jsonl.zstd`. */
 const SESSION_NAME = /^session(\.v\d+)?\.jsonl(\.zstd)?$/
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
-const CURRENCY = 'CNY'
 const TIME_ZONE = 'Asia/Shanghai'
 const MAX_DEPTH = 4
 /** Cache the built payload while the scanned file fingerprints stay the same. */
 const FINGERPRINT_TTL_MS = 15000
-const LEDGER_VERSION = 3
+const LEDGER_VERSION = 4
+const HISTORY_VERSION = 2
 
 const PRICING_SOURCE = 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing'
-const TABLE_UPDATED = '2026-11-29'
-/** [off-peak, peak] CNY per 1M tokens; peak prices are twice the off-peak ones. */
-const PRICE_TABLE = {
-  'deepseek-v4-flash-vision-exp': { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
-  'deepseek-v4-flash': { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
-  'deepseek-flash': { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] },
-  'deepseek-v4-pro': { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] },
+const TABLE_UPDATED = '2026-12-07'
+
+/** DeepSeek official CNY list prices, per 1M tokens (off-peak / peak). */
+const DEEPSEEK_FLASH = {
+  off: { hit: 0.02, miss: 1, out: 4 },
+  peak: { hit: 0.04, miss: 2, out: 8 },
+  /** One flat list price applied before the off-peak split was announced. */
+  flatBefore: '2026-09-29',
+  flat: { hit: 0.05, miss: 1.5, out: 4.5 },
+  currency: 'CNY',
+  quality: 'official',
+  source: PRICING_SOURCE,
 }
-const PRICE_KEYS = Object.keys(PRICE_TABLE).sort((a, b) => b.length - a.length)
-const DEFAULT_PRICE = PRICE_TABLE['deepseek-flash']
+const DEEPSEEK_PRO = {
+  off: { hit: 0.15, miss: 4.5, out: 13.5 },
+  peak: { hit: 0.3, miss: 9, out: 27 },
+  flatBefore: '2026-09-29',
+  flat: { hit: 0.15, miss: 4.5, out: 13.5 },
+  currency: 'CNY',
+  quality: 'official',
+  source: PRICING_SOURCE,
+}
 
 /**
- * Before the off-peak split was announced (2026-09-19) each model had one list
- * price, equal to today's off-peak flash/pro rows; a flat rate keeps those days
- * from being priced with a peak multiplier that did not exist yet.
+ * Built-in price table. `match` tests the lower-cased model id; the first entry
+ * that matches wins. `quality: 'official'` means the vendor's own list price,
+ * `'reference'` means a list price collected from the vendor's pricing page and
+ * shown to the user as an estimate.
  */
-const FLAT_PRICE_FROM = '2026-09-29'
-const FLAT_TABLE = {
-  'deepseek-v4-flash-vision-exp': { hit: 0.05, miss: 1.5, out: 4.5 },
-  'deepseek-v4-flash': { hit: 0.05, miss: 1.5, out: 4.5 },
-  'deepseek-v4-pro': { hit: 0.15, miss: 4.5, out: 13.5 },
-}
-const FLAT_KEYS = Object.keys(FLAT_TABLE).sort((a, b) => b.length - a.length)
-const FLAT_DEFAULT = FLAT_TABLE['deepseek-v4-flash']
+const BUILTIN_PRICES = [
+  {
+    match: /^deepseek-(v4-)?pro/,
+    label: 'DeepSeek',
+    ...DEEPSEEK_PRO,
+  },
+  {
+    match: /^deepseek-(v4-)?flash/,
+    label: 'DeepSeek',
+    ...DEEPSEEK_FLASH,
+  },
+]
+
+/**
+ * Reference prices collected from vendor pricing pages on 2026-12-07. `quality`
+ * 'reference' means the panel shows the amount as an estimate. Rates are per 1M
+ * tokens; `write` defaults to the miss price when a vendor charges cache writes
+ * differently. Context-tier prices use the shortest-context tier.
+ */
+const REFERENCE_PRICES = [
+  // OpenAI (USD)
+  { match: /^gpt-6\.2-astra/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/api/', off: { hit: 0.8, miss: 8, out: 40, write: 10 } },
+  { match: /^gpt-6-astra/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/index/gpt-6-astra/', off: { hit: 1, miss: 10, out: 50, write: 12.5 } },
+  { match: /^gpt-6\.1-sol/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/index/introducing-gpt-6-1-sol/', off: { hit: 0.1, miss: 2, out: 10, write: 2.5 } },
+  { match: /^gpt-6\.2-sol/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/api/', off: { hit: 0.2, miss: 2, out: 10, write: 2.5 } },
+  { match: /^gpt-6\.1-terra/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/api/', off: { hit: 0.1, miss: 1, out: 5, write: 1.25 } },
+  { match: /^gpt-6-luna/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/api/', off: { hit: 0.01, miss: 0.1, out: 0.5, write: 0.125 } },
+  { match: /^gpt-5\.6-sol/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/index/gpt-5-6/', off: { hit: 0.5, miss: 5, out: 30, write: 6.25 } },
+  { match: /^gpt-5\.6-terra/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/index/gpt-5-6/', off: { hit: 0.25, miss: 2.5, out: 15, write: 3.125 } },
+  { match: /^gpt-5\.6-luna/, label: 'OpenAI', currency: 'USD', quality: 'reference', source: 'https://openai.com/index/gpt-5-6/', off: { hit: 0.1, miss: 1, out: 6, write: 1.25 } },
+  // Anthropic (USD)
+  { match: /^claude-fable-5\.2/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.2, miss: 8, out: 40, write: 10 } },
+  { match: /^claude-opus-5\.5/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.2, miss: 4, out: 20, write: 5 } },
+  { match: /^claude-sonnet-5\.5/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.1, miss: 2, out: 10, write: 2.5 } },
+  { match: /^claude-haiku-5\.5/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.01, miss: 0.1, out: 0.5, write: 0.125 } },
+  { match: /^claude-opus-5/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.5, miss: 5, out: 25, write: 6.25 } },
+  { match: /^claude-sonnet-5/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.2, miss: 2, out: 10, write: 2.5 } },
+  { match: /^claude-haiku-4\.5/, label: 'Anthropic', currency: 'USD', quality: 'reference', source: 'https://claude.com/pricing#api', off: { hit: 0.1, miss: 1, out: 5, write: 1.25 } },
+  // Zhipu GLM (CNY)
+  { match: /^glm-5\.3-flashx/, label: 'Zhipu', currency: 'CNY', quality: 'reference', source: 'https://docs.bigmodel.cn/cn/guide/start/pricing.md', off: { hit: 0.57, miss: 2, out: 7, write: 0 } },
+  { match: /^glm-5\.3-flash/, label: 'Zhipu', currency: 'CNY', quality: 'reference', source: 'https://docs.bigmodel.cn/cn/guide/start/pricing.md', off: { hit: 0.23, miss: 0.8, out: 2.8, write: 0 } },
+  { match: /^glm-5\.[234]/, label: 'Zhipu', currency: 'CNY', quality: 'reference', source: 'https://docs.bigmodel.cn/cn/guide/start/pricing.md', off: { hit: 2, miss: 8, out: 28, write: 0 } },
+  { match: /^glm-5\.1/, label: 'Zhipu', currency: 'CNY', quality: 'reference', source: 'https://docs.bigmodel.cn/cn/guide/start/pricing.md', off: { hit: 1.3, miss: 6, out: 24, write: 0 } },
+  { match: /^glm-4\.7/, label: 'Zhipu', currency: 'CNY', quality: 'reference', source: 'https://docs.bigmodel.cn/cn/guide/start/pricing.md', off: { hit: 0.4, miss: 2, out: 8, write: 0 } },
+  { match: /^glm-4\.6v/, label: 'Zhipu', currency: 'CNY', quality: 'reference', source: 'https://docs.bigmodel.cn/cn/guide/start/pricing.md', off: { hit: 0.2, miss: 1, out: 3, write: 0 } },
+  // Alibaba Qwen (CNY)
+  { match: /^qwen4-max/, label: 'Alibaba', currency: 'CNY', quality: 'reference', source: 'https://help.aliyun.com/zh/model-studio/model-pricing', off: { hit: 1, miss: 10, out: 30, write: 12.5 } },
+  { match: /^qwen3\.8-max/, label: 'Alibaba', currency: 'CNY', quality: 'reference', source: 'https://help.aliyun.com/zh/model-studio/model-pricing', off: { hit: 1.2, miss: 12, out: 36, write: 15 } },
+  { match: /^qwen3\.7-plus/, label: 'Alibaba', currency: 'CNY', quality: 'reference', source: 'https://help.aliyun.com/zh/model-studio/model-pricing', off: { hit: 0.2, miss: 2, out: 8, write: 2.5 } },
+  { match: /^qwen3\.8-flash/, label: 'Alibaba', currency: 'CNY', quality: 'reference', source: 'https://help.aliyun.com/zh/model-studio/model-pricing', off: { hit: 0.08, miss: 0.8, out: 2.7, write: 1 } },
+  // Moonshot Kimi (CNY)
+  { match: /^kimi-k3\.1-pro-highspeed/, label: 'Moonshot', currency: 'CNY', quality: 'reference', source: 'https://platform.kimi.com/pricing', off: { hit: 1.3, miss: 26, out: 136, write: 26 } },
+  { match: /^kimi-k3\.1-pro/, label: 'Moonshot', currency: 'CNY', quality: 'reference', source: 'https://platform.kimi.com/pricing', off: { hit: 1.3, miss: 13, out: 68, write: 13 } },
+  { match: /^kimi-k3/, label: 'Moonshot', currency: 'CNY', quality: 'reference', source: 'https://platform.kimi.com/pricing', off: { hit: 2, miss: 20, out: 100, write: 20 } },
+  // ByteDance Doubao (CNY)
+  { match: /^doubao-seed-2\.1-pro/, label: 'ByteDance', currency: 'CNY', quality: 'reference', source: 'https://docs.volcengine.com/docs/ark/model-pricing?lang=zh', off: { hit: 1.2, miss: 6, out: 30 } },
+  { match: /^doubao-seed-2\.1-lite/, label: 'ByteDance', currency: 'CNY', quality: 'reference', source: 'https://docs.volcengine.com/docs/ark/model-pricing?lang=zh', off: { hit: 0.16, miss: 0.8, out: 2.7 } },
+  { match: /^doubao-seed-2\.0-pro/, label: 'ByteDance', currency: 'CNY', quality: 'reference', source: 'https://docs.volcengine.com/docs/ark/model-pricing?lang=zh', off: { hit: 0.64, miss: 3.2, out: 16 } },
+  { match: /^doubao-seed-2\.0-mini/, label: 'ByteDance', currency: 'CNY', quality: 'reference', source: 'https://docs.volcengine.com/docs/ark/model-pricing?lang=zh', off: { hit: 0.04, miss: 0.2, out: 2 } },
+  // MiniMax (CNY)
+  { match: /^minimax-m4/, label: 'MiniMax', currency: 'CNY', quality: 'reference', source: 'https://platform.minimax.cn/docs/pricing/overview', off: { hit: 0.3, miss: 5, out: 20 } },
+  { match: /^minimax-m3\.1-flash/, label: 'MiniMax', currency: 'CNY', quality: 'reference', source: 'https://platform.minimax.cn/docs/pricing/overview', off: { hit: 0.1, miss: 1, out: 4 } },
+  { match: /^minimax-m3/, label: 'MiniMax', currency: 'CNY', quality: 'reference', source: 'https://platform.minimax.cn/docs/pricing/overview', off: { hit: 0.42, miss: 2.1, out: 8.4 } },
+  // Baidu ERNIE (CNY); its 08:00-22:00 peak window is not modelled, the flat price is used
+  { match: /^ernie-5\.5-flash/, label: 'Baidu', currency: 'CNY', quality: 'reference', source: 'https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya', off: { hit: 0.2, miss: 2, out: 8 } },
+]
+
+/** Vendors recognized for labeling even without a price row. */
+const VENDORS = [
+  { match: /^deepseek/, vendor: 'DeepSeek', currency: 'CNY' },
+  { match: /^(gpt|o[1-9]|chatgpt)/, vendor: 'OpenAI', currency: 'USD' },
+  { match: /^claude/, vendor: 'Anthropic', currency: 'USD' },
+  { match: /^gemini/, vendor: 'Google', currency: 'USD' },
+  { match: /^glm|^chatglm/, vendor: 'Zhipu', currency: 'CNY' },
+  { match: /^qwen|^qwq|^tongyi/, vendor: 'Alibaba', currency: 'CNY' },
+  { match: /^(kimi|moonshot)/, vendor: 'Moonshot', currency: 'CNY' },
+  { match: /^(doubao|seed)/, vendor: 'ByteDance', currency: 'CNY' },
+  { match: /^minimax|^abab/, vendor: 'MiniMax', currency: 'CNY' },
+  { match: /^(ernie|wenxin)/, vendor: 'Baidu', currency: 'CNY' },
+  { match: /^(grok)/, vendor: 'xAI', currency: 'USD' },
+  { match: /^(mistral|mixtral|codestral)/, vendor: 'Mistral', currency: 'EUR' },
+]
 
 /** Peak hours in Beijing time: 09:00-12:00 and 14:00-18:00, Monday to Friday. */
 const PEAK_HOURS = [
@@ -93,23 +181,6 @@ const num = (value) => {
 
 const dayKey = (ms) => dayFormat.format(new Date(ms))
 
-const priceFor = (model, date) => {
-  const name = String(model ?? '').toLowerCase()
-  if (typeof date === 'string' && date < FLAT_PRICE_FROM) {
-    for (const key of FLAT_KEYS) {
-      if (name.includes(key)) {
-        const flat = FLAT_TABLE[key]
-        return { hit: [flat.hit, flat.hit], miss: [flat.miss, flat.miss], out: [flat.out, flat.out] }
-      }
-    }
-    return { hit: [FLAT_DEFAULT.hit, FLAT_DEFAULT.hit], miss: [FLAT_DEFAULT.miss, FLAT_DEFAULT.miss], out: [FLAT_DEFAULT.out, FLAT_DEFAULT.out] }
-  }
-  for (const key of PRICE_KEYS) {
-    if (name.includes(key)) return PRICE_TABLE[key]
-  }
-  return DEFAULT_PRICE
-}
-
 const peakAt = (ms) => {
   const beijing = new Date(ms + 8 * 3600 * 1000)
   if (ms >= WEEKEND_VALLEY_FROM) {
@@ -122,6 +193,122 @@ const peakAt = (ms) => {
     if (hour >= start && hour < end) return true
   }
   return false
+}
+
+const matchVendor = (model) => {
+  const name = String(model ?? '').toLowerCase()
+  for (const entry of VENDORS) {
+    if (entry.match.test(name)) return entry
+  }
+  return { vendor: 'Unknown', currency: null }
+}
+
+const matchPattern = (pattern, model) => {
+  const name = String(model ?? '').toLowerCase()
+  const text = String(pattern ?? '').toLowerCase().trim()
+  if (text === '') return false
+  if (text.startsWith('*') && text.endsWith('*')) return name.includes(text.slice(1, -1))
+  if (text.startsWith('*')) return name.endsWith(text.slice(1))
+  if (text.endsWith('*')) return name.startsWith(text.slice(0, -1))
+  return name === text
+}
+
+/** Pick the built-in rate row for a model, or undefined. */
+const builtinFor = (model) => {
+  const name = String(model ?? '').toLowerCase()
+  for (const entry of BUILTIN_PRICES) {
+    if (entry.match.test(name)) return entry
+  }
+  for (const entry of REFERENCE_PRICES) {
+    if (entry.match.test(name)) return entry
+  }
+  return undefined
+}
+
+const normalizeRate = (rate) => {
+  if (rate === undefined || rate === null) return undefined
+  const hit = Number(rate.hit)
+  const miss = Number(rate.miss)
+  const out = Number(rate.out)
+  if (![hit, miss, out].every((value) => Number.isFinite(value) && value >= 0)) return undefined
+  const write = Number(rate.write)
+  return Number.isFinite(write) && write >= 0 ? { hit, miss, out, write } : { hit, miss, out }
+}
+
+const userPriceFor = (cfg, provider, model) => {
+  const prices = cfg.prices
+  if (prices === undefined || prices === null || typeof prices !== 'object') return undefined
+  for (const [pattern, entry] of Object.entries(prices)) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (entry.provider !== undefined && entry.provider !== provider) continue
+    if (!matchPattern(pattern, model)) continue
+    const hit = normalizeRate({ hit: entry.hit, miss: entry.miss, out: entry.out })
+    if (hit === undefined) continue
+    return {
+      rate: hit,
+      currency: typeof entry.currency === 'string' && entry.currency !== '' ? entry.currency : 'CNY',
+      peak: entry.peak === true,
+      quality: 'user',
+      label: typeof entry.label === 'string' ? entry.label : undefined,
+    }
+  }
+  return undefined
+}
+
+/**
+ * Resolve how one (provider, model) contributes money for one day.
+ * Returns `{ kind, quality, currency, peak, scale, rates, vendor }`; `rates: null`
+ * means tokens only for that route, so no amount is invented.
+ */
+const resolveMoney = (cfg, provider, model, date) => {
+  const vendor = matchVendor(model)
+  const providerCfg = cfg.providers?.[provider]
+  const planKind =
+    providerCfg !== null && typeof providerCfg === 'object' ? providerCfg.kind : undefined
+  if (planKind === 'subscription' || planKind === 'self-hosted') {
+    return { kind: planKind, quality: 'none', currency: null, peak: false, scale: 1, rates: null, vendor: vendor.vendor }
+  }
+
+  const user = userPriceFor(cfg, provider, model)
+  const builtin = user === undefined ? builtinFor(model) : undefined
+
+  let rates
+  let currency
+  let peak = false
+  let quality
+  if (user !== undefined) {
+    rates = { off: user.rate }
+    currency = user.currency
+    quality = 'user'
+  } else if (builtin !== undefined) {
+    currency = builtin.currency
+    quality = builtin.quality
+    if (typeof builtin.flatBefore === 'string' && date < builtin.flatBefore) {
+      rates = { off: builtin.flat }
+    } else {
+      rates = { off: builtin.off }
+      if (builtin.peak !== undefined) {
+        rates.peak = builtin.peak
+        peak = true
+      }
+    }
+  } else {
+    return { kind: 'unpriced', quality: 'none', currency: null, peak: false, scale: 1, rates: null, vendor: vendor.vendor }
+  }
+
+  let scale = 1
+  if (providerCfg !== null && typeof providerCfg === 'object') {
+    if (typeof providerCfg.currency === 'string' && providerCfg.currency !== '') currency = providerCfg.currency
+    if (typeof providerCfg.peak === 'boolean') {
+      peak = providerCfg.peak
+      if (!peak) rates = { off: rates.off }
+    }
+    if (providerCfg.kind === 'relay') quality = 'reference'
+    const configuredScale = Number(providerCfg.scale)
+    if (Number.isFinite(configuredScale) && configuredScale > 0) scale = configuredScale
+  }
+
+  return { kind: 'metered', quality, currency, peak, scale, rates, vendor: vendor.vendor }
 }
 
 /** Decompress a concatenation of zstd frames (one per persisted log line). */
@@ -170,7 +357,7 @@ const discoverSessionFiles = (root) => {
 }
 
 /**
- * Parse one log file into `[time, hit, miss, write, out, model]` records.
+ * Parse one log file into `[time, hit, miss, write, out, model, provider]` records.
  * `seq` deduplicates replayed lines inside a single file.
  */
 const parseLog = (buffer) => {
@@ -201,7 +388,8 @@ const parseLog = (buffer) => {
     const out = num(usage.outputTokens)
     if (hit + miss + write + out === 0) continue
     const model = String(data?.message?.source?.model ?? data?.model ?? 'unknown')
-    records.push([time, hit, miss, write, out, model])
+    const provider = String(data?.message?.source?.provider ?? data?.provider ?? 'unknown')
+    records.push([time, hit, miss, write, out, model, provider])
   }
   return records
 }
@@ -236,6 +424,8 @@ const addTier = (tier, hit, miss, write, out) => {
   tier[4] += 1
 }
 
+const modelKey = (provider, model) => `${provider}\u0000${model}`
+
 /** Split one record's usage into the off-peak or peak bucket of its day/model. */
 const foldRecord = (days, time, hit, miss, write, out, model, provider) => {
   const date = dayKey(time)
@@ -244,28 +434,21 @@ const foldRecord = (days, time, hit, miss, write, out, model, provider) => {
     day = { models: new Map() }
     days.set(date, day)
   }
-  let entry = day.models.get(model)
+  const key = modelKey(provider, model)
+  let entry = day.models.get(key)
   if (entry === undefined) {
-    entry = { provider, off: emptyTier(), peak: emptyTier() }
-    day.models.set(model, entry)
+    entry = { model, provider, off: emptyTier(), peak: emptyTier() }
+    day.models.set(key, entry)
   }
-  entry.provider = provider
   addTier(peakAt(time) ? entry.peak : entry.off, hit, miss, write, out)
 }
 
-const costOfTier = (tier, price, tierIndex) =>
-  (tier[0] * price.hit[tierIndex] + tier[1] * price.miss[tierIndex] + tier[2] * price.miss[tierIndex] + tier[3] * price.out[tierIndex]) /
-  1e6
-
-const modelNameOf = (model) => String(model ?? 'unknown')
-
-const roundMoney = (value) => Math.round(value * 1e6) / 1e6
-
-const serializeDays = (days) => {  const out = {}
+const serializeDays = (days) => {
+  const out = {}
   for (const [date, day] of days) {
     const models = {}
-    for (const [model, entry] of day.models) {
-      models[model] = { p: entry.provider, o: entry.off, k: entry.peak }
+    for (const [key, entry] of day.models) {
+      models[key] = { m: entry.model, p: entry.provider, o: entry.off, k: entry.peak }
     }
     out[date] = { m: models }
   }
@@ -276,9 +459,12 @@ const deserializeDays = (serialized) => {
   const days = new Map()
   for (const [date, day] of Object.entries(serialized ?? {})) {
     const models = new Map()
-    for (const [model, entry] of Object.entries(day.m ?? {})) {
-      models.set(model, {
-        provider: entry.p ?? 'unknown',
+    for (const [key, entry] of Object.entries(day.m ?? {})) {
+      const rawModel = typeof entry.m === 'string' ? entry.m : key.includes('\u0000') ? key.split('\u0000')[1] : key
+      const rawProvider = typeof entry.p === 'string' ? entry.p : key.includes('\u0000') ? key.split('\u0000')[0] : 'unknown'
+      models.set(modelKey(rawProvider, rawModel), {
+        model: rawModel,
+        provider: rawProvider,
         off: Array.isArray(entry.o) && entry.o.length === 5 ? entry.o : emptyTier(),
         peak: Array.isArray(entry.k) && entry.k.length === 5 ? entry.k : emptyTier(),
       })
@@ -297,7 +483,13 @@ const dayTokensOf = (day) => {
   return total
 }
 
-const buildPayload = (dshHome) => {
+const roundMoney = (value) => Math.round(value * 1e6) / 1e6
+
+/** Cost of one usage tier at one rate, in the rate's currency. */
+const tierCost = (tier, rate) =>
+  (tier[0] * rate.hit + tier[1] * rate.miss + tier[2] * (rate.write ?? rate.miss) + tier[3] * rate.out) / 1e6
+
+const buildPayload = (dshHome, cfg) => {
   const root = join(dshHome, 'sessions')
   const files = discoverSessionFiles(root)
   const ledger = readJson(ledgerPath(dshHome), { version: LEDGER_VERSION, files: {} })
@@ -344,19 +536,19 @@ const buildPayload = (dshHome) => {
   const seen = new Set()
   const days = new Map()
   let duplicates = 0
-  for (const [time, hit, miss, write, out, model] of allEvents) {
+  for (const [time, hit, miss, write, out, model, provider] of allEvents) {
     const key = `${time}|${model}|${hit}|${miss}|${write}|${out}`
     if (seen.has(key)) {
       duplicates += 1
       continue
     }
     seen.add(key)
-    foldRecord(days, time, hit, miss, write, out, model, 'unknown')
+    foldRecord(days, time, hit, miss, write, out, model, provider)
   }
 
   // Archived days keep history that no longer exists on disk (log rotation / cleanup).
-  const history = readJson(historyPath(dshHome), { version: 1, days: {} })
-  const archived = deserializeDays(history.version === 1 ? history.days : undefined)
+  const history = readJson(historyPath(dshHome), { version: HISTORY_VERSION, days: {} })
+  const archived = deserializeDays(history.version === HISTORY_VERSION || history.version === 1 ? history.days : undefined)
   for (const [date, archivedDay] of archived) {
     const current = days.get(date)
     if (current === undefined) {
@@ -366,7 +558,7 @@ const buildPayload = (dshHome) => {
       days.set(date, archivedDay)
     }
   }
-  const serializedDays = JSON.stringify({ version: 1, days: serializeDays(days) })
+  const serializedDays = JSON.stringify({ version: HISTORY_VERSION, days: serializeDays(days) })
   if (serializedDays !== lastHistoryJson) {
     lastHistoryJson = serializedDays
     writeJson(historyPath(dshHome), JSON.parse(serializedDays))
@@ -374,54 +566,96 @@ const buildPayload = (dshHome) => {
 
   const result = []
   let totalTokens = 0
-  let totalCost = 0
   let totalRequests = 0
+  let totalTokenOnly = 0
+  const totalCosts = {}
   for (const [date, day] of [...days.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     const models = []
+    const costs = {}
     let dayTokens = 0
-    let dayCost = 0
     let dayRequests = 0
-    for (const [model, entry] of day.models) {
-      const price = priceFor(model, date)
-      const cost = costOfTier(entry.off, price, 0) + costOfTier(entry.peak, price, 1)
-      const tokens = entry.off[0] + entry.off[1] + entry.off[2] + entry.off[3] + entry.peak[0] + entry.peak[1] + entry.peak[2] + entry.peak[3]
+    let dayTokenOnly = 0
+    for (const entry of day.models.values()) {
+      const money = resolveMoney(cfg, entry.provider, entry.model, date)
+      const tokens =
+        entry.off[0] + entry.off[1] + entry.off[2] + entry.off[3] + entry.peak[0] + entry.peak[1] + entry.peak[2] + entry.peak[3]
       const requests = entry.off[4] + entry.peak[4]
-      models.push({ model: modelNameOf(model), provider: entry.provider, tokens, cost: roundMoney(cost), requests })
+      let cost = null
+      if (money.rates !== null && money.currency !== null) {
+        const off = money.rates.off
+        const peakRate = money.peak === true && money.rates.peak !== undefined ? money.rates.peak : off
+        cost = (tierCost(entry.off, off) + tierCost(entry.peak, peakRate)) * money.scale
+        costs[money.currency] = (costs[money.currency] ?? 0) + cost
+      } else {
+        dayTokenOnly += tokens
+      }
+      models.push({
+        model: entry.model,
+        provider: entry.provider,
+        vendor: money.vendor,
+        tokens,
+        requests,
+        cost: cost === null ? null : { currency: money.currency, amount: roundMoney(cost) },
+        quality: money.quality,
+        kind: money.kind,
+      })
       dayTokens += tokens
-      dayCost += cost
       dayRequests += requests
     }
-    models.sort((a, b) => b.cost - a.cost || b.tokens - a.tokens)
-    result.push({ date, tokens: dayTokens, cost: roundMoney(dayCost), requests: dayRequests, models })
+    models.sort((a, b) => b.tokens - a.tokens)
+    const roundedCosts = {}
+    for (const [currency, amount] of Object.entries(costs)) roundedCosts[currency] = roundMoney(amount)
+    result.push({
+      date,
+      tokens: dayTokens,
+      requests: dayRequests,
+      costs: roundedCosts,
+      tokenOnlyTokens: dayTokenOnly,
+      models,
+    })
     totalTokens += dayTokens
-    totalCost += dayCost
     totalRequests += dayRequests
+    totalTokenOnly += dayTokenOnly
+    for (const [currency, amount] of Object.entries(costs)) totalCosts[currency] = (totalCosts[currency] ?? 0) + amount
   }
+
+  const plans = {}
+  for (const [provider, providerCfg] of Object.entries(cfg.providers ?? {})) {
+    if (providerCfg === null || typeof providerCfg !== 'object' || providerCfg.kind !== 'subscription') continue
+    const quota = Number(providerCfg.quotaTokensPerMonth)
+    plans[provider] = { quotaTokensPerMonth: Number.isFinite(quota) && quota > 0 ? quota : null }
+  }
+  const roundedTotalCosts = {}
+  for (const [currency, amount] of Object.entries(totalCosts)) roundedTotalCosts[currency] = roundMoney(amount)
 
   return {
     ok: true,
-    currency: CURRENCY,
     timezone: TIME_ZONE,
     generatedAt: Date.now(),
     source: { sessionsRoot: root, files: scannedFiles, records: seen.size, duplicates },
     range: { first: result[0]?.date ?? null, last: result.at(-1)?.date ?? null },
-    totals: { tokens: totalTokens, cost: roundMoney(totalCost), requests: totalRequests },
+    plans,
+    totals: { tokens: totalTokens, requests: totalRequests, costs: roundedTotalCosts, tokenOnlyTokens: totalTokenOnly },
     pricing: {
       source: PRICING_SOURCE,
       tableUpdated: TABLE_UPDATED,
-      currency: CURRENCY,
-      unit: 'per 1M tokens',
       peakRule:
-        'Beijing time Mon-Fri 09:00-12:00 and 14:00-18:00 are peak; weekends and CN public holidays are off-peak; peak is 2x off-peak',
-      note: 'Costs are estimates from list prices; historical price changes may shift older days.',
+        'DeepSeek only: Beijing time Mon-Fri 09:00-12:00 and 14:00-18:00 are peak; weekends and CN public holidays are off-peak; peak is 2x off-peak',
+      qualityLabels: {
+        official: 'vendor list price',
+        reference: 'vendor list price, shown as an estimate',
+        user: 'user-configured price',
+        none: 'no price configured',
+      },
     },
     days: result,
   }
 }
 
-let cache = { key: null, at: 0, payload: null }
+let cache = { key: null, cfgKey: null, at: 0, payload: null }
 /** A build already in flight, shared by concurrent polls instead of rescanning twice. */
 let building = null
+let buildingCfgKey = null
 /** Last history payload written, so an unchanged archive is not rewritten every poll. */
 let lastHistoryJson = null
 
@@ -445,20 +679,30 @@ const resolveDshHome = () => {
   return join(homedir(), '.dsh')
 }
 
-const getPayload = () => {
+const getPayload = (cfg) => {
   const dshHome = resolveDshHome()
   const key = fingerprintOf(dshHome)
+  const cfgKey = JSON.stringify(cfg ?? null)
   const now = Date.now()
-  if (cache.payload !== null && cache.key === key && now - cache.at < FINGERPRINT_TTL_MS) return cache.payload
-  if (building !== null) return building
+  if (
+    cache.payload !== null &&
+    cache.key === key &&
+    cache.cfgKey === cfgKey &&
+    now - cache.at < FINGERPRINT_TTL_MS
+  ) {
+    return cache.payload
+  }
+  if (building !== null && buildingCfgKey === cfgKey) return building
+  buildingCfgKey = cfgKey
   building = Promise.resolve()
-    .then(() => buildPayload(dshHome))
+    .then(() => buildPayload(dshHome, cfg))
     .then((payload) => {
-      cache = { key, at: Date.now(), payload }
+      cache = { key, cfgKey, at: Date.now(), payload }
       return payload
     })
     .finally(() => {
       building = null
+      buildingCfgKey = null
     })
   return building
 }
@@ -472,14 +716,15 @@ const json = (body, status = 200) =>
     },
   })
 
-export function apply(ctx) {
+export function apply(ctx, config) {
+  const cfg = config !== null && typeof config === 'object' ? config : {}
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
       path: '/api/usage-heatmap',
       resource: async () => {
         try {
-          return json(await getPayload())
+          return json(await getPayload(cfg))
         } catch (error) {
           return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 500)
         }
@@ -489,7 +734,7 @@ export function apply(ctx) {
   // Warm the aggregate once so the first browser poll does not wait for a full rescan.
   ctx.effect(() => {
     const timer = setTimeout(() => {
-      void Promise.resolve(getPayload()).catch(() => {
+      void Promise.resolve(getPayload(cfg)).catch(() => {
         /* the route retries on demand */
       })
     }, 2500)
