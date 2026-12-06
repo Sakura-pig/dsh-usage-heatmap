@@ -109,9 +109,23 @@ window.__ModuleLoader__.load({
 
     const pad2 = (value) => String(value).padStart(2, '0')
     const CURRENCY_SYMBOL = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: 'JP¥', HKD: 'HK$' }
-    const amount = (value) => (value >= 100 ? value.toFixed(0) : value >= 1 ? value.toFixed(2) : value.toFixed(3))
-    const moneyOf = (cost) =>
-      cost === null || cost === undefined ? '' : (CURRENCY_SYMBOL[cost.currency] ?? cost.currency + ' ') + amount(cost.amount)
+    /** Formats a number defensively: a missing or non-finite value never reaches toFixed. */
+    const amount = (value) => {
+      const n = Number(value)
+      if (!Number.isFinite(n) || n < 0) return '0.00'
+      return n >= 100 ? n.toFixed(0) : n >= 1 ? n.toFixed(2) : n.toFixed(3)
+    }
+    /**
+     * Right-hand amount for one model. Accepts the current `{ currency, amount }`
+     * shape and the older bare-number shape served by a not-yet-restarted host.
+     */
+    const moneyOf = (cost) => {
+      if (cost === null || cost === undefined) return ''
+      if (typeof cost === 'number') return Number.isFinite(cost) ? '¥' + amount(cost) : ''
+      const value = Number(cost.amount)
+      if (!Number.isFinite(value) || value <= 0) return ''
+      return (CURRENCY_SYMBOL[cost.currency] ?? (cost.currency ?? '') + ' ') + amount(value)
+    }
     const costsText = (costs) =>
       Object.entries(costs ?? {})
         .filter(([, value]) => Number.isFinite(value) && value > 0)
@@ -127,10 +141,12 @@ window.__ModuleLoader__.load({
       return parts.join(' · ')
     }
     const tokens = (value) => {
-      if (value >= 1e9) return (value / 1e9).toFixed(2) + 'B'
-      if (value >= 1e6) return (value / 1e6).toFixed(2) + 'M'
-      if (value >= 1e3) return (value / 1e3).toFixed(1) + 'K'
-      return String(Math.round(value))
+      const n = Number(value)
+      if (!Number.isFinite(n) || n <= 0) return '0'
+      if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B'
+      if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M'
+      if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'
+      return String(Math.round(n))
     }
 
     const todayKey = () => {
@@ -328,6 +344,7 @@ window.__ModuleLoader__.load({
       /** Right-hand detail text: an amount when priced, otherwise the reason it is missing. */
       const badgeFor = (model) => {
         if (model === undefined) return ''
+        if (typeof model.cost === 'number') return ''
         if (model.kind === 'subscription') {
           const quota = data?.plans?.[model.provider]?.quotaTokensPerMonth
           if (quota) {
