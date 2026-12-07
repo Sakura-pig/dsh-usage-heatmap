@@ -15,7 +15,7 @@
  * - Nothing leaves the machine: no network request is made from here.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { zstdDecompressSync } from 'node:zlib'
@@ -235,24 +235,50 @@ const normalizeRate = (rate) => {
   return Number.isFinite(write) && write >= 0 ? { hit, miss, out, write } : { hit, miss, out }
 }
 
+/**
+ * Specificity of a configured price pattern for one model: exact 4, prefix/suffix
+ * 3, contains 1, no match -1. Longer literals win ties so `gpt-6.2-astra` beats
+ * `gpt-*` regardless of the order the keys appear in configuration.
+ */
+const patternRank = (pattern, name) => {
+  const text = String(pattern ?? '').toLowerCase().trim()
+  if (text === '') return -1
+  if (!text.includes('*')) return text === name ? 4 : -1
+  const core = text.replace(/\*/g, '')
+  if (core === '') return -1
+  const base = text.startsWith('*') && text.endsWith('*') ? 1 : 3
+  const matched =
+    text.startsWith('*') && text.endsWith('*')
+      ? name.includes(core)
+      : text.startsWith('*')
+        ? name.endsWith(core)
+        : name.startsWith(core)
+  return matched ? base + core.length / 1000 : -1
+}
+
 const userPriceFor = (cfg, provider, model) => {
   const prices = cfg.prices
   if (prices === undefined || prices === null || typeof prices !== 'object') return undefined
+  const name = String(model ?? '').toLowerCase()
+  let best
+  let bestRank = -1
   for (const [pattern, entry] of Object.entries(prices)) {
     if (entry === null || typeof entry !== 'object') continue
     if (entry.provider !== undefined && entry.provider !== provider) continue
-    if (!matchPattern(pattern, model)) continue
-    const hit = normalizeRate({ hit: entry.hit, miss: entry.miss, out: entry.out })
-    if (hit === undefined) continue
-    return {
-      rate: hit,
+    const rank = patternRank(pattern, name)
+    if (rank <= bestRank) continue
+    const rate = normalizeRate({ hit: entry.hit, miss: entry.miss, out: entry.out })
+    if (rate === undefined) continue
+    bestRank = rank
+    best = {
+      rate,
       currency: typeof entry.currency === 'string' && entry.currency !== '' ? entry.currency : 'CNY',
       peak: entry.peak === true,
       quality: 'user',
       label: typeof entry.label === 'string' ? entry.label : undefined,
     }
   }
-  return undefined
+  return best
 }
 
 /**
@@ -363,12 +389,14 @@ const discoverSessionFiles = (root) => {
 const parseLog = (buffer) => {
   const records = []
   const seen = new Set()
+  const ignored = { invalidJson: 0, noTime: 0, zeroTokens: 0 }
   for (const line of zstdAll(buffer).toString('utf8').split('\n')) {
     if (line === '') continue
     let record
     try {
       record = JSON.parse(line)
     } catch {
+      ignored.invalidJson += 1
       continue
     }
     if (!record || (record.type !== 'assistant/message' && record.type !== 'compaction/summary')) continue
@@ -376,7 +404,10 @@ const parseLog = (buffer) => {
     const usage = data?.usage ?? data?.message?.usage
     if (usage === undefined || usage === null) continue
     const time = Number(record.time)
-    if (!Number.isFinite(time)) continue
+    if (!Number.isFinite(time)) {
+      ignored.noTime += 1
+      continue
+    }
     const seq = record.seq
     if (seq !== undefined && seq !== null) {
       if (seen.has(seq)) continue
@@ -386,12 +417,15 @@ const parseLog = (buffer) => {
     const miss = num(usage.inputTokens)
     const write = num(usage.cacheWriteTokens)
     const out = num(usage.outputTokens)
-    if (hit + miss + write + out === 0) continue
+    if (hit + miss + write + out === 0) {
+      ignored.zeroTokens += 1
+      continue
+    }
     const model = String(data?.message?.source?.model ?? data?.model ?? 'unknown')
     const provider = String(data?.message?.source?.provider ?? data?.provider ?? 'unknown')
     records.push([time, hit, miss, write, out, model, provider])
   }
-  return records
+  return { records, ignored }
 }
 
 const storageDir = (dshHome) => join(dshHome, 'storages', 'dsh-usage-heatmap')
@@ -406,12 +440,23 @@ const readJson = (file, fallback) => {
   }
 }
 
+/**
+ * Replace a cache file atomically: write a sibling temporary file, then rename it
+ * over the target. A crash or a full disk leaves the previous file intact instead
+ * of a truncated JSON document.
+ */
 const writeJson = (file, value) => {
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
   try {
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(value))
+    writeFileSync(temp, JSON.stringify(value))
+    renameSync(temp, file)
   } catch {
-    /* both files are caches; a failure only costs a rescan */
+    try {
+      if (existsSync(temp)) unlinkSync(temp)
+    } catch {
+      /* best-effort cleanup */
+    }
   }
 }
 
@@ -489,7 +534,7 @@ const roundMoney = (value) => Math.round(value * 1e6) / 1e6
 const tierCost = (tier, rate) =>
   (tier[0] * rate.hit + tier[1] * rate.miss + tier[2] * (rate.write ?? rate.miss) + tier[3] * rate.out) / 1e6
 
-const buildPayload = (dshHome, cfg) => {
+const buildPayload = async (dshHome, cfg) => {
   const root = join(dshHome, 'sessions')
   const files = discoverSessionFiles(root)
   const ledger = readJson(ledgerPath(dshHome), { version: LEDGER_VERSION, files: {} })
@@ -500,8 +545,10 @@ const buildPayload = (dshHome, cfg) => {
 
   const nextFiles = {}
   const allEvents = []
+  const ignored = { invalidJson: 0, noTime: 0, zeroTokens: 0 }
   let scannedFiles = 0
   let changed = false
+  let processed = 0
   for (const path of files) {
     let stat
     try {
@@ -514,19 +561,25 @@ const buildPayload = (dshHome, cfg) => {
     if (cached !== undefined && cached.fp === fingerprint && Array.isArray(cached.events)) {
       nextFiles[path] = cached
       for (const event of cached.events) allEvents.push(event)
+      for (const key of Object.keys(ignored)) ignored[key] += cached.ignored?.[key] ?? 0
       scannedFiles += 1
       continue
     }
-    let events = []
+    let parsed = { records: [], ignored: { invalidJson: 0, noTime: 0, zeroTokens: 0 } }
     try {
-      events = parseLog(readFileSync(path))
+      parsed = parseLog(readFileSync(path))
     } catch {
-      events = []
+      parsed = { records: [], ignored: { invalidJson: 0, noTime: 0, zeroTokens: 0 } }
     }
     changed = true
-    nextFiles[path] = { fp: fingerprint, events }
-    for (const event of events) allEvents.push(event)
+    nextFiles[path] = { fp: fingerprint, events: parsed.records, ignored: parsed.ignored }
+    for (const event of parsed.records) allEvents.push(event)
+    for (const key of Object.keys(ignored)) ignored[key] += parsed.ignored[key] ?? 0
     scannedFiles += 1
+    // Keep the host responsive on a first full scan: hand the event loop a turn
+    // every few files instead of blocking it for seconds.
+    processed += 1
+    if (processed % 8 === 0) await new Promise((resolve) => setImmediate(resolve))
   }
   const known = Object.keys(ledger.files).length
   if (known !== Object.keys(nextFiles).length) changed = true
@@ -537,7 +590,9 @@ const buildPayload = (dshHome, cfg) => {
   const days = new Map()
   let duplicates = 0
   for (const [time, hit, miss, write, out, model, provider] of allEvents) {
-    const key = `${time}|${model}|${hit}|${miss}|${write}|${out}`
+    // Provider is part of the identity: the same model can be called through two
+    // routes at the same millisecond with identical usage and must count twice.
+    const key = `${provider}|${time}|${model}|${hit}|${miss}|${write}|${out}`
     if (seen.has(key)) {
       duplicates += 1
       continue
@@ -632,7 +687,7 @@ const buildPayload = (dshHome, cfg) => {
     ok: true,
     timezone: TIME_ZONE,
     generatedAt: Date.now(),
-    source: { sessionsRoot: root, files: scannedFiles, records: seen.size, duplicates },
+    source: { sessionsRoot: root, files: scannedFiles, records: seen.size, duplicates, ignored },
     range: { first: result[0]?.date ?? null, last: result.at(-1)?.date ?? null },
     plans,
     totals: { tokens: totalTokens, requests: totalRequests, costs: roundedTotalCosts, tokenOnlyTokens: totalTokenOnly },
