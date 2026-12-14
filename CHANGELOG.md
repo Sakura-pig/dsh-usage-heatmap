@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3 — 2026-12-14
+
+- 兼容 DSH 0.3.0-rc.1（Desktop 2.0.27-next / Electron 44.11.5 / Node 24.22.3）：`engines.dsh` 放宽为 `>=0.2.2-rc.3 <0.4.0-0`，同时保留 0.2.2-rc.3 起的 0.2.x 支持。
+- 适配 0.3 客户端的两处变化：list slot 的每个条目外包一层 `[data-slot-item]`（`display: contents`），卡片补充 `flex: 1 1 100%` 以继续独占一行；客户端改为 React 19 运行，组件只用 `createElement` 与 hooks，无需改动。
+- 会话日志仍为 `session.v4.jsonl.zstd`，`usage` / `message.source` 字段未变，解析、去重与计价逻辑不变。
+- 验证方式：对 0.3 安装包核对服务契约（`webServer.register`、`ctx.get('locale')`、`slots.register`、客户端 `fetch`），并跑通 20 项离线测试；界面渲染需在 0.3 运行时重新加载后确认。
+
 ## 0.2.2 — 2026-12-07
 
 审计修复（详见提交说明）：

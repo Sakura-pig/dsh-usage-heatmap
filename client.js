@@ -178,7 +178,7 @@ window.__ModuleLoader__.load({
     }
 
     const STYLE = `
-      [data-dsh-uhm] { box-sizing: border-box; width: 100%; margin: 2px 0 4px; padding: 2px 8px 6px; display: flex; flex-direction: column; gap: 3px; color: var(--dsw-alias-label-primary); font: inherit; }
+      [data-dsh-uhm] { box-sizing: border-box; flex: 1 1 100%; width: 100%; margin: 2px 0 4px; padding: 2px 8px 6px; display: flex; flex-direction: column; gap: 3px; color: var(--dsw-alias-label-primary); font: inherit; }
       [data-dsh-uhm] * { box-sizing: border-box; }
       .uhm-head { display: flex; align-items: center; gap: 2px; min-height: 18px; }
       .uhm-title { font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-secondary); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; background: transparent; border: none; padding: 0; text-align: left; font-family: inherit; }

@@ -2,7 +2,7 @@
 
 A usage heatmap for the DeepSeek Harness sidebar. It aggregates tokens and estimated CNY spend per day, with per-model detail for a selected day.
 
-Target: DSH 0.2.x. Developed and verified on 0.2.2-rc.3, Windows Desktop.
+Target: DSH 0.2.2-rc.3 and above, below 0.4.0 (includes 0.3.0-rc.1). Verified on 0.2.2-rc.3, 0.2.2-rc.5 and 0.3.0-rc.1, Windows Desktop.
 
 ## Comparison with similar plugins
 
@@ -10,7 +10,7 @@ Target: DSH 0.2.x. Developed and verified on 0.2.2-rc.3, Windows Desktop.
 - `Seren-715/dsh-token-heatmap`: full CNY price handling; colors by tokens, so cost requires opening a day.
 - `dsh-usage-statistics-panel`: complete usage statistics without a money dimension.
 
-This plugin targets the 0.2.x log format and contains no legacy branch.
+This plugin targets the 0.2.x / 0.3.x session.v4 log format and contains no legacy branch.
 
 ## Features
 
@@ -42,7 +42,7 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 ## Install
 
-Requires DSH 0.2.x. Package name is `@local/dsh-usage-heatmap`; it is not published to npm. Install from the Git repository or from the archive attached to a Release.
+Requires DSH 0.2.2-rc.3 or above (below 0.4.0). Package name is `@local/dsh-usage-heatmap`; it is not published to npm. Install from the Git repository or from the archive attached to a Release.
 
 From the repository (recommended; re-run to upgrade):
 
@@ -52,7 +52,7 @@ dsh plugin --profile desktop add https://github.com/Sakura-pig/dsh-usage-heatmap
 
 Desktop, manual:
 
-1. Download `dsh-usage-heatmap-0.1.10.zip` from [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) and extract it, or use a git clone;
+1. Download `dsh-usage-heatmap-0.2.3.zip` from [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) and extract it, or use a git clone;
 2. Sidebar **Plugins → Add plugin**, enter the absolute path of the directory;
 3. Restart DSH (host code update), then refresh the page.
 
@@ -158,7 +158,7 @@ Uninstall: remove the entry from the Plugins page, then delete the two files abo
 - The color scale is relative to the maximum of the viewed month; months are not directly comparable.
 - Not rendered when the sidebar is collapsed to the 56px rail.
 - The sidebar foot area is shared by all footer plugins (the plugin market included) and cannot be fully separated; spacing and a divider are the only separation.
-- Depends on the `sidebar.footer.action` slot and the 0.2.x session log format; a major DSH upgrade may require adaptation.
+- Depends on the `sidebar.footer.action` slot and the 0.2.x / 0.3.x session log format; a major DSH upgrade may require adaptation.
 
 ## Development
 
