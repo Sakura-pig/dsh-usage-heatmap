@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Usage heatmap",
-    "description": "Month-calendar heat map in the sidebar: color each day by tokens, estimate money per model source (including Alibaba route windows), and fall back to tokens when a source has no price. Select a day for per-model detail; with dsh-aliyun-coupon enabled it shows the voucher balance and the days it covers.",
+    "description": "Month-calendar heat map in the sidebar: color each day by tokens, estimate money per model source (including Alibaba route windows), and fall back to tokens when a source has no price. Select a day for per-model detail.",
     "detail": "docs/DETAIL.md"
   }
 }

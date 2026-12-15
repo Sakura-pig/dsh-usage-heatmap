@@ -574,17 +574,16 @@ const zhStrings = {
   couponYears: '约可用 {n} 年',
   couponLessThanDay: '不足 1 天',
   couponAvg: '按近 {window} 天中有用量的 {days} 天估算：日均 {money}，合计 {total}',
-  couponNoUsage: '近期没有可抵扣路由的用量',
   couponCapped: '可用天数受到期日限制',
   couponSheets: '共 {n} 张券',
-  couponStale: '最近一次刷新失败',
-  couponSource: '代金券数据来自 dsh-aliyun-coupon 插件',
+  couponEstimate: '估算',
   updated: '更新于',
 }
 
 test('browser helpers summarise a coupon snapshot and its coverage', async () => {
   const client = await loadClientPlugin()
-  const { couponSummary, couponCoverage, coverageLabel, couponTitle, dayCoveredAmount, money2 } = client.helpers
+  const { couponSummary, couponCoverage, coverageLabel, couponVisible, couponTitle, dayCoveredAmount, money2 } =
+    client.helpers
 
   assert.equal(couponSummary({ coupon: null }), null, 'unconfigured plugin yields no summary')
   assert.equal(couponSummary({}), null)
@@ -680,7 +679,16 @@ test('browser helpers summarise a coupon snapshot and its coverage', async () =>
   assert.match(title, /面值 ¥300\.00/)
   assert.match(title, /到期 2027\/12\/07/)
   assert.match(title, /日均 ¥2\.55/)
-  assert.match(title, /dsh-aliyun-coupon/)
+  assert.match(title, /估算/)
+  assert.match(title, /更新于/)
+  assert.doesNotMatch(title, /刷新失败/, 'the tooltip carries no refresh error')
   const cappedTitle = couponTitle(summary, capped, zhStrings, 'zh')
   assert.match(cappedTitle, /可用天数受到期日限制/)
+
+  // The line is silent unless it has a balance and covered usage to report.
+  assert.equal(couponVisible(summary, coverage), true)
+  assert.equal(couponVisible(summary, null), false, 'no covered usage keeps the line silent')
+  assert.equal(couponVisible(null, coverage), false, 'no snapshot keeps the line silent')
+  assert.equal(couponVisible({ remaining: 0 }, coverage), false, 'a used-up voucher stays silent')
+  assert.equal(couponVisible(undefined, undefined), false)
 })

@@ -3,7 +3,7 @@
  *
  * A month-calendar heat map for the left sidebar: one square per day with the day
  * number, colored by the chosen dimension (tokens or estimated CNY). Selecting a
- * day swaps the grid for that day's models and cost. Data comes from the host half
+ * day swaps the grid for that day's models and cost. Data comes from dsh half
  * at `GET /api/usage-heatmap`; nothing is uploaded.
  */
 
@@ -54,7 +54,6 @@ window.__ModuleLoader__.load({
         collapse: '收起热力图',
         expand: '展开热力图',
         coupon: '代金券',
-        couponUsedUp: '已用完',
         couponBalance: '余额',
         couponFace: '面值',
         couponUsed: '已用',
@@ -64,11 +63,9 @@ window.__ModuleLoader__.load({
         couponLessThanDay: '不足 1 天',
         couponCovered: '代金券可抵扣',
         couponAvg: '按近 {window} 天中有用量的 {days} 天估算：日均 {money}，合计 {total}',
-        couponNoUsage: '近期没有可抵扣路由的用量',
         couponCapped: '可用天数受到期日限制',
         couponSheets: '共 {n} 张券',
-        couponStale: '最近一次刷新失败',
-        couponSource: '代金券数据来自 dsh-aliyun-coupon 插件',
+        couponEstimate: '估算',
       },
       en: {
         title: 'Usage heatmap',
@@ -103,7 +100,6 @@ window.__ModuleLoader__.load({
         collapse: 'Collapse heatmap',
         expand: 'Expand heatmap',
         coupon: 'Voucher',
-        couponUsedUp: 'used up',
         couponBalance: 'Balance',
         couponFace: 'Face value',
         couponUsed: 'Used',
@@ -113,11 +109,9 @@ window.__ModuleLoader__.load({
         couponLessThanDay: '<1 day left',
         couponCovered: 'voucher covers',
         couponAvg: 'estimated at {money}/day over {days} day(s) with usage in the last {window} (total {total})',
-        couponNoUsage: 'no covered-route usage recently',
         couponCapped: 'limited by the expiry date',
         couponSheets: '{n} coupons',
-        couponStale: 'last refresh failed',
-        couponSource: 'voucher data from the dsh-aliyun-coupon plugin',
+        couponEstimate: 'estimate',
       },
     }
 
@@ -296,6 +290,17 @@ window.__ModuleLoader__.load({
       return fill(t.couponDays, { n: coverage.daysLeft })
     }
 
+    /**
+     * The voucher line stays silent unless there is something to report: a balance
+     * above zero and covered usage to extrapolate the remaining days from.
+     */
+    const couponVisible = (summary, coverage) =>
+      summary !== null &&
+      summary !== undefined &&
+      summary.remaining > 0 &&
+      coverage !== null &&
+      coverage !== undefined
+
     /** Hover text: balance, face value, expiry and how the estimate was made. */
     const couponTitle = (summary, coverage, t, lang) => {
       if (summary === null) return ''
@@ -315,11 +320,8 @@ window.__ModuleLoader__.load({
           }),
         )
         if (coverage.cappedByExpiry) lines.push(t.couponCapped)
-      } else if (summary.remaining > 0) {
-        lines.push(t.couponNoUsage)
       }
       if (summary.count > 1) lines.push(fill(t.couponSheets, { n: summary.count }))
-      if (summary.error !== '') lines.push(t.couponStale + ': ' + summary.error)
       const stamp =
         summary.at === null
           ? ''
@@ -330,7 +332,7 @@ window.__ModuleLoader__.load({
               hour: '2-digit',
               minute: '2-digit',
             })
-      lines.push(t.couponSource + stamp)
+      lines.push(t.couponEstimate + stamp)
       return lines.join('\n')
     }
 
@@ -604,7 +606,7 @@ window.__ModuleLoader__.load({
         return parts.join(' · ')
       }
 
-      // Coupon collaboration: the host half decides which routes a voucher can pay
+      // Coupon collaboration: dsh half decides which routes a voucher can pay
       // for; the browser half reads the snapshot and does the arithmetic locally.
       const couponSummaryValue = coupon.status === 'ready' ? couponSummary(coupon.data) : null
       const couponIntegration = data?.integrations?.aliyunCoupon
@@ -625,22 +627,18 @@ window.__ModuleLoader__.load({
               to: today,
             })
       const couponRemaining = couponSummaryValue !== null && couponSummaryValue.remaining > 0
-      const couponRow =
-        couponSummaryValue === null
-          ? null
-          : h(
-              'div',
-              {
-                className: 'uhm-coupon',
-                title: couponTitle(couponSummaryValue, couponCoverageValue, t, lang),
-              },
-              h('span', null, t.coupon + ' '),
-              h('b', null, money2(couponSummaryValue.currency, couponSummaryValue.remaining)),
-              couponRemaining ? null : h('span', null, ' · ' + t.couponUsedUp),
-              couponRemaining && couponCoverageValue !== null
-                ? h('span', null, ' · ' + coverageLabel(couponCoverageValue, t))
-                : null,
-            )
+      const couponRow = !couponVisible(couponSummaryValue, couponCoverageValue)
+        ? null
+        : h(
+            'div',
+            {
+              className: 'uhm-coupon',
+              title: couponTitle(couponSummaryValue, couponCoverageValue, t, lang),
+            },
+            h('span', null, t.coupon + ' '),
+            h('b', null, money2(couponSummaryValue.currency, couponSummaryValue.remaining)),
+            h('span', null, ' · ' + coverageLabel(couponCoverageValue, t)),
+          )
       const shiftMonth = (delta) => {
         const date = new Date(Date.UTC(month.year, month.monthIndex + delta, 1))
         setCursor({ year: date.getUTCFullYear(), monthIndex: date.getUTCMonth() })
@@ -986,7 +984,7 @@ window.__ModuleLoader__.load({
     // Non-enumerable test seam: the pure voucher helpers are readable from a
     // Node test without taking part in the plugin object the slot runtime sees.
     Object.defineProperty(plugin, 'helpers', {
-      value: { money2, couponSummary, dayCoveredAmount, couponCoverage, coverageLabel, couponTitle },
+      value: { money2, couponSummary, dayCoveredAmount, couponCoverage, coverageLabel, couponVisible, couponTitle },
       enumerable: false,
     })
     return plugin

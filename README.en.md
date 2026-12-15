@@ -38,7 +38,7 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 **Per-day detail.** Total tokens, per-currency amounts, call count, and per-model tokens, amount and pricing state; `‹ date ›` steps by day and follows the month.
 
-**Works with `dsh-aliyun-coupon`.** When that plugin is enabled in the same sidebar, the heatmap reads its same-origin cached snapshot and shows the Alibaba Cloud voucher balance below the summary, together with the days it would last at the recent Alibaba-route pace; the day detail marks the amount a voucher could cover. The row stays hidden when the plugin is absent, has no AccessKey configured, or cannot be reached; if its own last refresh failed, the last values stay visible with the failure noted in the tooltip. Either way nothing else is affected. See "Working with dsh-aliyun-coupon" below.
+**Voucher information appears only when there is something to show.** With `dsh-aliyun-coupon` enabled in the same sidebar and recent usage on a covered route, one line below the summary reports the voucher balance and the days it would last, and the day detail marks the amount it could cover. With nothing to report the line is absent and the plugin's own state is not echoed. See "Working with dsh-aliyun-coupon" below.
 
 **No external network access.** It reads local logs, writes two cache files, and calls one same-origin local route when the voucher integration is on. API keys are not present in session logs and are not read by the plugin.
 
@@ -56,13 +56,13 @@ Desktop, manual:
 
 1. Download `dsh-usage-heatmap-0.3.0.zip` from [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) and extract it, or use a git clone;
 2. Sidebar **Plugins → Add plugin**, enter the absolute path of the directory;
-3. Restart DSH (host code update), then refresh the page.
+3. Restart DSH (dsh code update), then refresh the page.
 
 ```sh
 dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
 ```
 
-If the card does not appear, first check that the plugin entry is enabled and shows no error. Host code updates require a restart; refreshing the page alone does not load the new host module.
+If the card does not appear, first check that the plugin entry is enabled and shows no error. Host code updates require a restart; refreshing the page alone does not load the new dsh module.
 
 ## Usage
 
@@ -110,9 +110,9 @@ On success the panel adds a row below the summary:
 代金券 ¥297.60 · 约可用 116 天
 ```
 
-Hovering shows the balance, face value, used amount, expiry date, how the estimate was derived, and the source plugin with its refresh time. The remaining days are based on the average spend of days with covered usage inside the last `windowDays` days, capped by the expiry date; when no covered route has usage it shows the balance alone. In the day detail, a day with covered spend appends `代金券可抵扣 ¥x.xx`, which is the smallest of that day's covered-route estimate, the current balance and the days left before expiry.
+The line appears only when it has content: a balance above zero, an expiry in the future, and covered-route usage inside the last `windowDays` days. Hovering shows the balance, face value, used amount, expiry date and how the estimate was derived. The remaining days use the average spend of days with covered usage in that window, counted in whole days and capped by the expiry date. In the day detail, a day with covered spend appends `代金券可抵扣 ¥x.xx`, the smallest of that day's covered-route estimate, the current balance and the days left before expiry.
 
-Alibaba routes (`qianwen`, `aliyun`, `bailian`, `dashscope`) count as covered by default, matching the pricing profile; override with `coupon.providers`. The row is a reference only — the actual deduction is on the Alibaba Cloud bill. It stays hidden when `dsh-aliyun-coupon` is absent, has no AccessKey configured, or cannot be reached (including when the Web GUI is opened through a reverse proxy or tunnel); when that plugin's own last refresh failed, its cached values remain visible with the failure noted in the tooltip.
+Alibaba routes (`qianwen`, `aliyun`, `bailian`, `dashscope`) count as covered by default, matching the pricing profile; override with `coupon.providers`. The line is a reference only — the actual deduction is on the Alibaba Cloud bill. It is absent when there is nothing to report: plugin missing, no AccessKey, zero balance, expired coupon, no covered usage in the window, or its loopback-only route unreachable through a reverse proxy. The rest of the panel is unaffected.
 
 To turn the integration off, configure `coupon: { enabled: false }`.
 
@@ -184,23 +184,19 @@ $DSH_HOME/storages/dsh-usage-heatmap/ledger.json    # per-log parse cache
 $DSH_HOME/storages/dsh-usage-heatmap/history.json   # daily totals
 ```
 
-The browser only calls same-origin local routes: `GET /api/usage-heatmap`, plus `GET /api/dsh-aliyun-coupon/overview` (served by `dsh-aliyun-coupon`, optional) when the voucher integration is on. Neither reaches an external address. The plugin does not read or display API keys; the voucher's AccessKey stays inside the sibling plugin's host process.
+The browser only calls same-origin local routes: `GET /api/usage-heatmap`, plus `GET /api/dsh-aliyun-coupon/overview` (served by `dsh-aliyun-coupon`, optional) when the voucher integration is on. Neither reaches an external address. The plugin does not read or display API keys; the voucher's AccessKey stays inside the sibling plugin's dsh process.
 
 Uninstall: remove the entry from the Plugins page, then delete the two files above. Keeping them is harmless and the history is reused after reinstalling.
 
 ## Limitations
 
 - Only calls present in DSH session logs are counted.
-- The voucher row depends on `dsh-aliyun-coupon` being installed, enabled and configured with its own AccessKey, and on its loopback-only route; it stays hidden when the Web GUI is reached through a reverse proxy or tunnel. That plugin refreshes every 10 minutes and the heatmap only reads its current cache.
-- The color scale is relative to the maximum of the viewed month; months are not directly comparable.
-- Not rendered when the sidebar is collapsed to the 56px rail.
-- The sidebar foot area is shared by all footer plugins (the plugin market included) and cannot be fully separated; spacing and a divider are the only separation.
-- Depends on the `sidebar.footer.action` slot and the 0.2.x / 0.3.x session log format; a major DSH upgrade may require adaptation.
+- The voucher line depends on `dsh-aliyun-coupon` being installed, enabled and configured with its own AccessKey, and on its loopback-only route. That plugin refreshes every 10 minutes and the heatmap only reads its current cache; the line is omitted whenever it has nothing to report.
 
 ## Development
 
 ```
-index.js             host half: log scan, daily aggregation, /api/usage-heatmap
+index.js             dsh half: log scan, daily aggregation, /api/usage-heatmap
 client.js            browser half: sidebar card, calendar, day detail
 cordis.patch.yml     plugin row declaration
 locale/{zh,en}.json  plugin page title and description
@@ -215,7 +211,7 @@ node --check client.js
 node --test test/plugin.test.mjs
 ```
 
-Both host and browser changes take effect after a DSH restart: when re-enabling or recomposing the plugin the manager may report `restart-required` (it cannot compare loaded modules with the files on disk); restart DSH and then refresh the page.
+Both dsh and browser changes take effect after a DSH restart: when re-enabling or recomposing the plugin the manager may report `restart-required` (it cannot compare loaded modules with the files on disk); restart DSH and then refresh the page.
 
 ## License
 

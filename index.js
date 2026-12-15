@@ -1,5 +1,5 @@
 /**
- * Usage heatmap (host half).
+ * Usage heatmap (dsh half).
  *
  * Reads this machine's DSH session logs under `$DSH_HOME/sessions`, folds every
  * assistant usage record into per-day token and money aggregates, and serves them
@@ -702,7 +702,7 @@ const buildPayload = async (dshHome, cfg) => {
     for (const event of parsed.records) allEvents.push(event)
     for (const key of Object.keys(ignored)) ignored[key] += parsed.ignored[key] ?? 0
     scannedFiles += 1
-    // Keep the host responsive on a first full scan: hand the event loop a turn
+    // Keep dsh responsive on a first full scan: hand the event loop a turn
     // every few files instead of blocking it for seconds.
     processed += 1
     if (processed % 8 === 0) await new Promise((resolve) => setImmediate(resolve))
