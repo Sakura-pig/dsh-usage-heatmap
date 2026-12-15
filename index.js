@@ -12,7 +12,10 @@
  * - Money is resolved per provider route and model. Routes without a price (local
  *   servers, subscription plans, unknown vendors) contribute tokens only, so the
  *   panel never invents an amount for them.
- * - Nothing leaves the machine: no network request is made from here.
+ * - Peak and off-peak hours follow the route profile: a reseller such as Alibaba
+ *   Bailian cuts the day differently from DeepSeek.
+ * - Nothing leaves the machine: this half makes no network request, and the
+ *   optional coupon row reads a sibling plugin's same-origin route.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -30,7 +33,8 @@ const MAX_DEPTH = 4
 /** Cache the built payload while the scanned file fingerprints stay the same. */
 const FINGERPRINT_TTL_MS = 15000
 const LEDGER_VERSION = 4
-const HISTORY_VERSION = 2
+// v3: peak and off-peak buckets follow the route profile, not one global rule.
+const HISTORY_VERSION = 3
 
 const PRICING_SOURCE = 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing'
 const TABLE_UPDATED = '2026-12-07'
@@ -67,6 +71,13 @@ const BUILTIN_PRICES = [
     match: /^deepseek-(v4-)?pro/,
     label: 'DeepSeek',
     ...DEEPSEEK_PRO,
+  },
+  {
+    // DeepSeek official and Alibaba Bailian list the same rates for this model;
+    // the seller (route profile) decides which time-of-day rule applies.
+    match: /^deepseek-v4\.1-flash/,
+    label: 'DeepSeek',
+    ...DEEPSEEK_FLASH,
   },
   {
     match: /^deepseek-(v4-)?flash/,
@@ -145,6 +156,49 @@ const VENDORS = [
   { match: /^(mistral|mixtral|codestral)/, vendor: 'Mistral', currency: 'EUR' },
 ]
 
+/**
+ * Route-level billing profiles. A platform that resells a model can divide the
+ * day differently from the model vendor, so the time-of-day rule belongs to the
+ * route. `prices` holds rates published by that route's own vendor; a model that
+ * is not listed there keeps its global price row and is shown as an estimate on
+ * this route, because the two vendors' rates are then not known to be equal.
+ */
+const PROVIDER_PROFILES = [
+  {
+    match: /^(qianwen|aliyun|bailian|dashscope)/i,
+    label: 'Alibaba',
+    currency: 'CNY',
+    source: 'https://docs.bailian.console.aliyun.com/zh/model-studio/deepseek-v4-1-flash.md',
+    /** Off-peak 22:00-08:00 Beijing time every day; weekends and holidays are not exempt. */
+    offPeak: { start: 22, end: 8 },
+    prices: [
+      {
+        match: /^deepseek-v4\.1-flash/,
+        off: { hit: 0.02, miss: 1, out: 4 },
+        peak: { hit: 0.04, miss: 2, out: 8 },
+        quality: 'official',
+      },
+    ],
+  },
+]
+
+const profileFor = (provider) => {
+  const name = String(provider ?? '')
+  for (const entry of PROVIDER_PROFILES) {
+    if (entry.match.test(name)) return entry
+  }
+  return undefined
+}
+
+const profilePriceFor = (profile, model) => {
+  if (profile === undefined || !Array.isArray(profile.prices)) return undefined
+  const name = String(model ?? '').toLowerCase()
+  for (const entry of profile.prices) {
+    if (entry.match.test(name)) return entry
+  }
+  return undefined
+}
+
 /** Peak hours in Beijing time: 09:00-12:00 and 14:00-18:00, Monday to Friday. */
 const PEAK_HOURS = [
   [9, 12],
@@ -181,14 +235,21 @@ const num = (value) => {
 
 const dayKey = (ms) => dayFormat.format(new Date(ms))
 
-const peakAt = (ms) => {
+const peakAt = (ms, profile) => {
   const beijing = new Date(ms + 8 * 3600 * 1000)
+  const hour = beijing.getUTCHours()
+  if (profile?.offPeak !== undefined) {
+    // A platform's own rule wins over the vendor rule: Bailian bills 22:00-08:00
+    // as off-peak every day and does not exempt weekends or public holidays.
+    const { start, end } = profile.offPeak
+    const offPeak = start <= end ? hour >= start && hour < end : hour >= start || hour < end
+    return !offPeak
+  }
   if (ms >= WEEKEND_VALLEY_FROM) {
     const weekday = beijing.getUTCDay()
     if (weekday === 0 || weekday === 6) return false
   }
   if (ms >= HOLIDAY_VALLEY_FROM && HOLIDAYS.has(beijing.toISOString().slice(0, 10))) return false
-  const hour = beijing.getUTCHours()
   for (const [start, end] of PEAK_HOURS) {
     if (hour >= start && hour < end) return true
   }
@@ -287,16 +348,18 @@ const userPriceFor = (cfg, provider, model) => {
  * means tokens only for that route, so no amount is invented.
  */
 const resolveMoney = (cfg, provider, model, date) => {
-  const vendor = matchVendor(model)
+  const profile = profileFor(provider)
+  const vendor = profile !== undefined ? profile.label : matchVendor(model).vendor
   const providerCfg = cfg.providers?.[provider]
   const planKind =
     providerCfg !== null && typeof providerCfg === 'object' ? providerCfg.kind : undefined
   if (planKind === 'subscription' || planKind === 'self-hosted') {
-    return { kind: planKind, quality: 'none', currency: null, peak: false, scale: 1, rates: null, vendor: vendor.vendor }
+    return { kind: planKind, quality: 'none', currency: null, peak: false, scale: 1, rates: null, vendor }
   }
 
   const user = userPriceFor(cfg, provider, model)
-  const builtin = user === undefined ? builtinFor(model) : undefined
+  const own = user === undefined ? profilePriceFor(profile, model) : undefined
+  const builtin = user === undefined && own === undefined ? builtinFor(model) : undefined
 
   let rates
   let currency
@@ -306,9 +369,19 @@ const resolveMoney = (cfg, provider, model, date) => {
     rates = { off: user.rate }
     currency = user.currency
     quality = 'user'
+  } else if (own !== undefined) {
+    rates = { off: own.off }
+    if (own.peak !== undefined) {
+      rates.peak = own.peak
+      peak = true
+    }
+    currency = profile.currency ?? 'CNY'
+    quality = own.quality ?? 'official'
   } else if (builtin !== undefined) {
-    currency = builtin.currency
-    quality = builtin.quality
+    currency = profile?.currency ?? builtin.currency
+    // A global price row reused on another vendor's route is not that vendor's
+    // published rate, so it is presented as an estimate.
+    quality = profile !== undefined ? 'reference' : builtin.quality
     if (typeof builtin.flatBefore === 'string' && date < builtin.flatBefore) {
       rates = { off: builtin.flat }
     } else {
@@ -319,7 +392,7 @@ const resolveMoney = (cfg, provider, model, date) => {
       }
     }
   } else {
-    return { kind: 'unpriced', quality: 'none', currency: null, peak: false, scale: 1, rates: null, vendor: vendor.vendor }
+    return { kind: 'unpriced', quality: 'none', currency: null, peak: false, scale: 1, rates: null, vendor }
   }
 
   let scale = 1
@@ -334,7 +407,7 @@ const resolveMoney = (cfg, provider, model, date) => {
     if (Number.isFinite(configuredScale) && configuredScale > 0) scale = configuredScale
   }
 
-  return { kind: 'metered', quality, currency, peak, scale, rates, vendor: vendor.vendor }
+  return { kind: 'metered', quality, currency, peak, scale, rates, vendor }
 }
 
 /** Decompress a concatenation of zstd frames (one per persisted log line). */
@@ -451,12 +524,14 @@ const writeJson = (file, value) => {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(temp, JSON.stringify(value))
     renameSync(temp, file)
+    return true
   } catch {
     try {
       if (existsSync(temp)) unlinkSync(temp)
     } catch {
       /* best-effort cleanup */
     }
+    return false
   }
 }
 
@@ -471,7 +546,11 @@ const addTier = (tier, hit, miss, write, out) => {
 
 const modelKey = (provider, model) => `${provider}\u0000${model}`
 
-/** Split one record's usage into the off-peak or peak bucket of its day/model. */
+/**
+ * Split one record's usage into the off-peak or peak bucket of its day/model.
+ * The bucket follows the route profile, because the route decides when peak
+ * hours are, not the model.
+ */
 const foldRecord = (days, time, hit, miss, write, out, model, provider) => {
   const date = dayKey(time)
   let day = days.get(date)
@@ -485,7 +564,7 @@ const foldRecord = (days, time, hit, miss, write, out, model, provider) => {
     entry = { model, provider, off: emptyTier(), peak: emptyTier() }
     day.models.set(key, entry)
   }
-  addTier(peakAt(time) ? entry.peak : entry.off, hit, miss, write, out)
+  addTier(peakAt(time, profileFor(provider)) ? entry.peak : entry.off, hit, miss, write, out)
 }
 
 const serializeDays = (days) => {
@@ -493,14 +572,27 @@ const serializeDays = (days) => {
   for (const [date, day] of days) {
     const models = {}
     for (const [key, entry] of day.models) {
-      models[key] = { m: entry.model, p: entry.provider, o: entry.off, k: entry.peak }
+      // `r: 'legacy'` marks a bucket split that predates route profiles; it is
+      // kept so the split is never mistaken for a route-rule split.
+      models[key] = {
+        m: entry.model,
+        p: entry.provider,
+        o: entry.off,
+        k: entry.peak,
+        ...(entry.legacy === true ? { r: 'legacy' } : {}),
+      }
     }
     out[date] = { m: models }
   }
   return out
 }
 
-const deserializeDays = (serialized) => {
+/**
+ * Rebuild the day map from an archive. `legacy` marks entries read from a
+ * version 1 or 2 archive: their off/peak buckets were folded with the old global
+ * DeepSeek rule, before peak hours belonged to the route.
+ */
+const deserializeDays = (serialized, legacy = false) => {
   const days = new Map()
   for (const [date, day] of Object.entries(serialized ?? {})) {
     const models = new Map()
@@ -512,6 +604,7 @@ const deserializeDays = (serialized) => {
         provider: rawProvider,
         off: Array.isArray(entry.o) && entry.o.length === 5 ? entry.o : emptyTier(),
         peak: Array.isArray(entry.k) && entry.k.length === 5 ? entry.k : emptyTier(),
+        legacy: legacy || entry.r === 'legacy',
       })
     }
     if (models.size > 0) days.set(date, { models })
@@ -533,6 +626,39 @@ const roundMoney = (value) => Math.round(value * 1e6) / 1e6
 /** Cost of one usage tier at one rate, in the rate's currency. */
 const tierCost = (tier, rate) =>
   (tier[0] * rate.hit + tier[1] * rate.miss + tier[2] * (rate.write ?? rate.miss) + tier[3] * rate.out) / 1e6
+
+/** Route of the sibling `dsh-aliyun-coupon` plugin, read from the same origin. */
+const COUPON_ROUTE = '/api/dsh-aliyun-coupon/overview'
+
+/**
+ * Normalise the optional `coupon` config block. The heatmap never talks to
+ * Alibaba itself: the browser asks the sibling plugin for its cached snapshot
+ * and hides the row when that plugin is absent or unconfigured.
+ */
+const normalizeCoupon = (raw) => {
+  const value = raw !== null && typeof raw === 'object' ? raw : {}
+  const requested = typeof value.route === 'string' ? value.route.trim() : ''
+  // Same-origin absolute path only. A protocol-relative `//host` or a backslash
+  // would resolve to another origin in the browser and contradict the privacy note.
+  const route = /^\/(?!\/)/.test(requested) && !requested.includes('\\') ? requested : COUPON_ROUTE
+  const dayValue = value.windowDays
+  const days =
+    typeof dayValue === 'number' || (typeof dayValue === 'string' && dayValue.trim() !== '')
+      ? Number(dayValue)
+      : Number.NaN
+  const windowDays = Number.isFinite(days) ? Math.min(90, Math.max(1, Math.round(days))) : 7
+  const providers = Array.isArray(value.providers)
+    ? [
+        ...new Set(
+          value.providers
+            .filter((item) => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter((item) => item !== ''),
+        ),
+      ]
+    : null
+  return { enabled: value.enabled !== false, route, windowDays, providers }
+}
 
 const buildPayload = async (dshHome, cfg) => {
   const root = join(dshHome, 'sessions')
@@ -603,7 +729,9 @@ const buildPayload = async (dshHome, cfg) => {
 
   // Archived days keep history that no longer exists on disk (log rotation / cleanup).
   const history = readJson(historyPath(dshHome), { version: HISTORY_VERSION, days: {} })
-  const archived = deserializeDays(history.version === HISTORY_VERSION || history.version === 1 ? history.days : undefined)
+  const knownHistory = [1, 2, HISTORY_VERSION].includes(history.version)
+  // A version 1 or 2 archive folded every route with the old global DeepSeek rule.
+  const archived = deserializeDays(knownHistory ? history.days : undefined, history.version !== HISTORY_VERSION)
   for (const [date, archivedDay] of archived) {
     const current = days.get(date)
     if (current === undefined) {
@@ -614,9 +742,14 @@ const buildPayload = async (dshHome, cfg) => {
     }
   }
   const serializedDays = JSON.stringify({ version: HISTORY_VERSION, days: serializeDays(days) })
-  if (serializedDays !== lastHistoryJson) {
-    lastHistoryJson = serializedDays
-    writeJson(historyPath(dshHome), JSON.parse(serializedDays))
+  const historyFile = historyPath(dshHome)
+  // Advance the cache only after a successful write, so one failed write does not
+  // suppress every later attempt with the same content.
+  if (serializedDays !== lastHistoryJson || historyFile !== lastHistoryPath) {
+    if (writeJson(historyFile, JSON.parse(serializedDays))) {
+      lastHistoryJson = serializedDays
+      lastHistoryPath = historyFile
+    }
   }
 
   const result = []
@@ -644,6 +777,9 @@ const buildPayload = async (dshHome, cfg) => {
       } else {
         dayTokenOnly += tokens
       }
+      // An archive folded before route profiles carries the old global split; on a
+      // route that now has its own window the amount is shown as an estimate.
+      const legacySplit = entry.legacy === true && profileFor(entry.provider) !== undefined
       models.push({
         model: entry.model,
         provider: entry.provider,
@@ -651,7 +787,7 @@ const buildPayload = async (dshHome, cfg) => {
         tokens,
         requests,
         cost: cost === null ? null : { currency: money.currency, amount: roundMoney(cost) },
-        quality: money.quality,
+        quality: legacySplit && money.quality === 'official' ? 'reference' : money.quality,
         kind: money.kind,
       })
       dayTokens += tokens
@@ -683,6 +819,18 @@ const buildPayload = async (dshHome, cfg) => {
   const roundedTotalCosts = {}
   for (const [currency, amount] of Object.entries(totalCosts)) roundedTotalCosts[currency] = roundMoney(amount)
 
+  // Coupon collaboration: routes handled by a platform profile (currently
+  // Alibaba) are the ones an Aliyun voucher can pay for. `providers` in config
+  // overrides that auto-detected list.
+  const coupon = normalizeCoupon(cfg.coupon)
+  const routed = new Set()
+  for (const day of result) {
+    for (const model of day.models) {
+      if (profileFor(model.provider) !== undefined) routed.add(model.provider)
+    }
+  }
+  const couponProviders = coupon.providers ?? [...routed].sort()
+
   return {
     ok: true,
     timezone: TIME_ZONE,
@@ -691,11 +839,28 @@ const buildPayload = async (dshHome, cfg) => {
     range: { first: result[0]?.date ?? null, last: result.at(-1)?.date ?? null },
     plans,
     totals: { tokens: totalTokens, requests: totalRequests, costs: roundedTotalCosts, tokenOnlyTokens: totalTokenOnly },
+    integrations: {
+      aliyunCoupon: {
+        enabled: coupon.enabled,
+        route: coupon.route,
+        windowDays: coupon.windowDays,
+        providers: couponProviders,
+      },
+    },
     pricing: {
       source: PRICING_SOURCE,
       tableUpdated: TABLE_UPDATED,
+      // Rates and time-of-day windows that belong to a route rather than to the model vendor.
+      routes: PROVIDER_PROFILES.map((profile) => ({
+        match: String(profile.match),
+        label: profile.label,
+        currency: profile.currency,
+        source: profile.source,
+        offPeak: profile.offPeak ?? null,
+        updated: '2026-12-16',
+      })),
       peakRule:
-        'DeepSeek only: Beijing time Mon-Fri 09:00-12:00 and 14:00-18:00 are peak; weekends and CN public holidays are off-peak; peak is 2x off-peak',
+        'DeepSeek routes: Beijing time Mon-Fri 09:00-12:00 and 14:00-18:00 are peak; weekends and CN public holidays are off-peak; peak is 2x off-peak. Alibaba routes (qianwen, aliyun, bailian, dashscope): 22:00-08:00 Beijing time is off-peak, every other hour is peak; weekends and holidays are not exempt.',
       qualityLabels: {
         official: 'vendor list price',
         reference: 'vendor list price, shown as an estimate',
@@ -713,6 +878,7 @@ let building = null
 let buildingCfgKey = null
 /** Last history payload written, so an unchanged archive is not rewritten every poll. */
 let lastHistoryJson = null
+let lastHistoryPath = null
 
 const fingerprintOf = (dshHome) => {
   const root = join(dshHome, 'sessions')

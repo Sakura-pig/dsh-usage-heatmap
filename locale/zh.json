@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "用量热力图",
-    "description": "左侧栏月份日历热力图：按 Token 为每日着色，按模型来源估算金额；无法计价的来源只显示 token。点选某天查看分模型明细。",
+    "description": "左侧栏月份日历热力图：按 Token 为每日着色，按模型来源估算金额（含阿里云路由时段）；无法计价的来源只显示 token。点选某天查看分模型明细；启用 dsh-aliyun-coupon 时显示代金券余额与可用天数。",
     "detail": "docs/DETAIL.md"
   }
 }

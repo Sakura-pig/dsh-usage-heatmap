@@ -18,7 +18,7 @@ DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算�
 
 **收起状态显示当周。** 周一至周日排列，含周几表头与日期数字，按 token 着色，当天带描边。日期以当天为基准计算，跨周自动更新。点击任一天展开，并进入该日明细。
 
-**按模型来源分别计价。** 金额按「来源路由 + 模型」解析，命中顺序为：配置的 provider 覆盖 → 配置的模型价目 → 内置价目 → 未收录。DeepSeek 使用官方人民币价目并区分峰谷（北京时间周一至周五 09:00–12:00、14:00–18:00；周末与 2026 年法定节假日按谷价；2026-09-29 之前使用当时的单档价目）。其它厂商的金额按其结算币种单独累计，面板不做汇率折算。
+**按模型来源分别计价。** 金额按「来源路由 + 模型」解析，命中顺序为：配置的 provider 覆盖 → 配置的模型价目 → 该路由的价目表 → 内置价目 → 未收录。峰谷时段属于路由：DeepSeek 路由使用官方时段（北京时间周一至周五 09:00–12:00、14:00–18:00；周末与 2026 年法定节假日按谷价；2026-09-29 之前使用当时的单档价目），阿里云路由（`qianwen`、`aliyun`、`bailian`、`dashscope`）使用百炼时段（北京时间 22:00–次日 08:00 为闲时，其余为忙时，周末与节假日不豁免）。其它厂商的金额按其结算币种单独累计，面板不做汇率折算。
 
 **无法计价时降级显示，不虚构金额。**
 
@@ -38,7 +38,9 @@ DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算�
 
 **单日明细。** 展示当日总量、各币种金额、调用次数，以及分模型的 token、金额与计价状态；`‹ 日期 ›` 按天前后切换，跨月时月份同步。
 
-**不发起外部请求。** 仅读取本机日志，写入两个缓存文件。API key 不在会话日志中，插件不读取密钥。
+**可与 `dsh-aliyun-coupon` 协同。** 侧栏同时启用该插件时，热力图读取其同源路由的缓存快照，在汇总下方显示阿里云代金券余额与按近 7 天阿里云路由估算的可用天数，并在单日明细中标注当日可由代金券抵扣的估算金额。未安装、未配置 AccessKey 或请求不到它时不显示该行；它最近一次刷新失败时保留上次数值，并在悬停中标注失败，不影响其余功能。见下文「与 dsh-aliyun-coupon 协同」。
+
+**不访问外部网络。** 仅读取本机日志、写入两个缓存文件，并在启用协同时请求本机同源路由。API key 不在会话日志中，插件不读取密钥。
 
 ## 安装
 
@@ -52,7 +54,7 @@ dsh plugin --profile desktop add https://github.com/Sakura-pig/dsh-usage-heatmap
 
 桌面版手动安装：
 
-1. 下载 [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) 中的 `dsh-usage-heatmap-0.2.3.zip` 并解压，或直接使用 git 克隆的目录；
+1. 下载 [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) 中的 `dsh-usage-heatmap-0.3.0.zip` 并解压，或直接使用 git 克隆的目录；
 2. 侧栏「插件」→ 添加插件，填写目录的绝对路径；
 3. 重启 DSH（宿主侧代码更新），刷新页面。
 
@@ -89,9 +91,30 @@ dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
       'gpt-5*': { currency: USD, hit: 1.25, miss: 2.5, out: 10 }
       'claude-*': { currency: USD, hit: 0.3, miss: 3, out: 15 }
       'my-vendor-model': { currency: CNY, hit: 0.1, miss: 1, out: 2, provider: my-relay }
+    coupon:
+      enabled: true            # 设为 false 关闭代金券协同
+      route: /api/dsh-aliyun-coupon/overview
+      windowDays: 7            # 计算日均消耗的窗口，1–90 天
+      providers: [qianwen]     # 可由代金券抵扣的路由；缺省自动取阿里云路由
 ```
 
 `prices` 的键支持 `前缀*`、`*后缀`、`*包含*` 与精确匹配，值是该模型每百万 token 的 命中 / 未命中 / 输出 价格；`provider` 可选，用于只对某个来源生效。`providers` 的键是日志里的 provider 路由名（如 `deepseek-official`、`deepseek-account`，或 pi-ai 中自定义的路由名）。
+
+## 与 dsh-aliyun-coupon 协同
+
+[dsh-aliyun-coupon](https://github.com/fvvef121-cell/dsh-aliyun-coupon) 用只读 RAM AccessKey 查询阿里云卡券余额，并在同一侧栏页脚渲染余额卡片。热力图**不直接访问阿里云，也不读取它的 AccessKey**：浏览器向该插件已注册的同源只读路由 `GET /api/dsh-aliyun-coupon/overview` 取一次缓存快照（该路由只接受回环地址直连，并拒绝带转发头的请求）。
+
+读到快照后，面板在汇总下方增加一行：
+
+```
+代金券 ¥297.60 · 约可用 116 天
+```
+
+悬停显示余额、面值、已用额度、到期日、估算口径，以及数据来自该插件与它的更新时间。可用天数的口径是「近 `windowDays` 天中有用量的日子，日均消耗」，并受到期日封顶；窗口内没有可抵扣路由的用量时只显示余额。点选某天时，若当日有可抵扣路由的估算金额，明细行尾追加 `代金券可抵扣 ¥x.xx`（取当日可抵扣路由估算金额、当前余额与到期日三者中的较小值）。
+
+默认把 `qianwen`、`aliyun`、`bailian`、`dashscope` 等阿里云路由视为可抵扣路由（与计价所用的路由档案一致），可用 `coupon.providers` 覆盖。该行只作参考：实际抵扣以阿里云账单为准；`dsh-aliyun-coupon` 未安装、未配置 AccessKey、或请求不到它（含经反向代理/隧道访问 Web GUI）时，该行不显示；它自身最近一次刷新失败时保留上次数值，并在悬停中标注失败。
+
+关闭协同：在配置里写 `coupon: { enabled: false }`。
 
 ## 金额口径
 
@@ -99,10 +122,22 @@ dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
 
 | 模型 | 缓存命中（谷/峰） | 未命中（谷/峰） | 输出（谷/峰） |
 | --- | --- | --- | --- |
-| `deepseek-flash` | 0.02 / 0.04 | 1 / 2 | 4 / 8 |
+| `deepseek-flash`、`deepseek-v4.1-flash` | 0.02 / 0.04 | 1 / 2 | 4 / 8 |
 | `deepseek-v4-pro` | 0.15 / 0.30 | 4.5 / 9 | 13.5 / 27 |
 
 单位：元 / 百万 token。缓存写入按未命中价计。
+
+### 阿里云（百炼 / 千问AI平台，按路由内置）
+
+路由名匹配 `qianwen`、`aliyun`、`bailian`、`dashscope` 时，按阿里云百炼「华北2（北京）」刊例价计价（采集于 2026-12-16）：
+
+| 模型 | 缓存命中（闲/忙） | 未命中（闲/忙） | 输出（闲/忙） |
+| --- | --- | --- | --- |
+| `deepseek-v4.1-flash`（含 `-1017`、`-1214` 快照） | 0.02 / 0.04 | 1 / 2 | 4 / 8 |
+
+单位：元 / 百万 token。**闲时为 UTC+8 22:00 至次日 08:00，其余时段为忙时；周末与法定节假日不豁免**。不带日期后缀的 `deepseek-v4.1-flash` 在 2026-12-22 起由 `-1017` 快照切到 `-1214`，价格不变。来源：<https://docs.bailian.console.aliyun.com/zh/model-studio/deepseek-v4-1-flash.md>。
+
+`deepseek-v4.1-flash` 在 DeepSeek 官方与阿里云百炼两处的刊例价相同，差别只在时段划分；走哪家路由就按哪家的时段分桶。该路由上未收录在阿里云价目表内的模型（如 `deepseek-v4-pro`、`qwen4-max`）沿用全局价目并标注「估算」，因为两家的价格未证实相同。
 
 ### 其它来源
 
@@ -126,6 +161,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
 - OpenAI / Anthropic 的缓存写入按其官方规则单独计价（默认写作价，未配置时按未命中价）；
 - 有长上下文分档的模型按**最短上下文档**计价；
 - 百度的分时计费（08:00–22:00 高峰）未建模，按平峰价计算；
+- 阿里云路由只核实了 `deepseek-v4.1-flash` 的价目与时段；该路由上其它沿用 DeepSeek 价目的模型按估算标注；
 - 参考价目会随厂商调价失效，长期使用建议在 `prices` 里写自己的价目。
 
 金额按提供方结算币种分别累计，同一天可能同时显示 `¥` 与 `$`，不做汇率折算。
@@ -148,7 +184,7 @@ $DSH_HOME/storages/dsh-usage-heatmap/ledger.json    # 每个日志文件的解�
 $DSH_HOME/storages/dsh-usage-heatmap/history.json   # 按天的历史汇总
 ```
 
-浏览器端仅请求本地接口 `GET /api/usage-heatmap`，不访问外部地址。插件不读取 API key，也不显示密钥。
+浏览器端仅请求本机同源接口：`GET /api/usage-heatmap`；启用代金券协同时再加一个 `GET /api/dsh-aliyun-coupon/overview`（由 `dsh-aliyun-coupon` 提供，可关）。两者都不访问外部地址。插件不读取 API key，也不显示密钥；代金券的 AccessKey 始终留在 `dsh-aliyun-coupon` 的宿主进程里。
 
 卸载：在插件页移除，然后删除上述两个文件。保留文件不影响后续安装，历史数据会继续使用。
 
@@ -157,6 +193,7 @@ $DSH_HOME/storages/dsh-usage-heatmap/history.json   # 按天的历史汇总
 - 仅统计 DSH 会话日志中存在的调用。插件内部直接发 HTTP 的模型调用（例如 vision-router 调 GLM）不写日志，无法统计。
 - 金额是估算：DSH 日志不含成本字段，所有金额都由价目表换算。
 - 套餐 / 订阅制只标记「套餐」，插件不读取额度，也不估算剩余量。
+- 代金券行依赖同机安装并启用的 `dsh-aliyun-coupon`（及它自己的 AccessKey 配置），且它的路由只接受回环直连；经反向代理或隧道访问 Web GUI 时该行不显示。代金券数据由它每 10 分钟刷新一次，热力图只读取它当前的缓存。
 - 色阶按所查看月份的 token 最大值相对分级，不同月份的深浅不可直接比较。
 - 侧栏折叠为 56px 轨道时不渲染。
 - 侧栏底部区域由所有 footer 插件共用（插件市场也在其中），无法与本插件完全分离，仅以间距和分隔线区分。
@@ -177,9 +214,10 @@ docs/DETAIL.md       插件页详细说明
 ```sh
 node --check index.js
 node --check client.js
+node --test test/plugin.test.mjs
 ```
 
-宿主侧改动需要重启 DSH；客户端改动刷新页面即可。
+改动（宿主侧与浏览器侧）经 DSH 重启生效：在插件页重新启用或重组合本插件时，若管理器报告 `restart-required`（无法对比已加载模块与磁盘文件），请重启 DSH 后再刷新页面。
 
 ## License
 

@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
   id: '@local/dsh-usage-heatmap',
   factory(require) {
     const React = require('react')
-    const { useCallback, useEffect, useMemo, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
     const SLOT = 'sidebar.footer.action'
@@ -53,6 +53,22 @@ window.__ModuleLoader__.load({
         other: '其他模型',
         collapse: '收起热力图',
         expand: '展开热力图',
+        coupon: '代金券',
+        couponUsedUp: '已用完',
+        couponBalance: '余额',
+        couponFace: '面值',
+        couponUsed: '已用',
+        couponExpiry: '到期',
+        couponDays: '约可用 {n} 天',
+        couponYears: '约可用 {n} 年',
+        couponLessThanDay: '不足 1 天',
+        couponCovered: '代金券可抵扣',
+        couponAvg: '按近 {window} 天中有用量的 {days} 天估算：日均 {money}，合计 {total}',
+        couponNoUsage: '近期没有可抵扣路由的用量',
+        couponCapped: '可用天数受到期日限制',
+        couponSheets: '共 {n} 张券',
+        couponStale: '最近一次刷新失败',
+        couponSource: '代金券数据来自 dsh-aliyun-coupon 插件',
       },
       en: {
         title: 'Usage heatmap',
@@ -86,6 +102,22 @@ window.__ModuleLoader__.load({
         other: 'Other models',
         collapse: 'Collapse heatmap',
         expand: 'Expand heatmap',
+        coupon: 'Voucher',
+        couponUsedUp: 'used up',
+        couponBalance: 'Balance',
+        couponFace: 'Face value',
+        couponUsed: 'Used',
+        couponExpiry: 'Expires',
+        couponDays: '~{n} days left',
+        couponYears: '~{n} years left',
+        couponLessThanDay: '<1 day left',
+        couponCovered: 'voucher covers',
+        couponAvg: 'estimated at {money}/day over {days} day(s) with usage in the last {window} (total {total})',
+        couponNoUsage: 'no covered-route usage recently',
+        couponCapped: 'limited by the expiry date',
+        couponSheets: '{n} coupons',
+        couponStale: 'last refresh failed',
+        couponSource: 'voucher data from the dsh-aliyun-coupon plugin',
       },
     }
 
@@ -149,6 +181,159 @@ window.__ModuleLoader__.load({
       return String(Math.round(n))
     }
 
+    /** Fill `{name}` placeholders in a string template. */
+    const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? ''))
+
+    /** Two-decimal wallet amount (a voucher balance is read at face precision). */
+    const money2 = (currency, value) => {
+      const n = Number(value)
+      if (!Number.isFinite(n) || n < 0) return ''
+      return (CURRENCY_SYMBOL[currency] ?? (currency ?? '') + ' ') + n.toFixed(2)
+    }
+
+    const shortDay = (ms, lang) => {
+      try {
+        return new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-CA', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date(ms))
+      } catch {
+        return new Date(ms).toISOString().slice(0, 10)
+      }
+    }
+
+    /** A finite number, or NaN for null, undefined, empty strings and booleans. */
+    const numeric = (value) => {
+      if (typeof value === 'number') return value
+      if (typeof value === 'string' && value.trim() !== '') return Number(value)
+      return Number.NaN
+    }
+
+    /**
+     * Read the sibling `dsh-aliyun-coupon` snapshot. Answers null unless the route
+     * returned a usable coupon object, so a missing, unconfigured or malformed
+     * plugin payload shows nothing.
+     */
+    const couponSummary = (payload) => {
+      const coupon = payload?.coupon
+      if (coupon === null || coupon === undefined || typeof coupon !== 'object') return null
+      const currency = typeof coupon.currency === 'string' && coupon.currency !== '' ? coupon.currency : 'CNY'
+      const remaining = numeric(coupon.remaining)
+      if (!Number.isFinite(remaining)) return null
+      const nominal = numeric(coupon.nominal)
+      const used = numeric(coupon.used)
+      const expiry = Date.parse(String(coupon.expiry ?? ''))
+      const count = numeric(coupon.count)
+      const at = numeric(payload?.at)
+      return {
+        currency,
+        remaining: Math.max(0, remaining),
+        nominal: Number.isFinite(nominal) && nominal > 0 ? nominal : null,
+        used: Number.isFinite(used) && used >= 0 ? used : null,
+        count: Number.isFinite(count) && count > 0 ? Math.round(count) : 0,
+        expiry: Number.isFinite(expiry) ? expiry : null,
+        at: Number.isFinite(at) && at > 0 ? at : null,
+        error: typeof payload?.error === 'string' ? payload.error : '',
+      }
+    }
+
+    /** Estimated money one day spent on the routes a voucher can pay for. */
+    const dayCoveredAmount = (day, providers, currency) => {
+      const covered = providers instanceof Set ? providers : new Set(providers ?? [])
+      let total = 0
+      for (const model of day?.models ?? []) {
+        if (!covered.has(model.provider)) continue
+        const cost = model.cost
+        if (cost === null || cost === undefined || typeof cost !== 'object') continue
+        if (cost.currency !== currency) continue
+        const amount = Number(cost.amount)
+        if (Number.isFinite(amount) && amount > 0) total += amount
+      }
+      return total
+    }
+
+    /**
+     * Days a voucher lasts at the recent pace: covered spend in the window divided
+     * by the number of days that actually had covered spend, capped by expiry.
+     * Returns null when there is nothing to extrapolate from.
+     */
+    const couponCoverage = ({ days, providers, currency, remaining, expiry, windowDays, from, to, now = Date.now() }) => {
+      const covered = new Set(providers ?? [])
+      if (covered.size === 0 || !(remaining > 0)) return null
+      const hasExpiry = typeof expiry === 'number' && Number.isFinite(expiry)
+      if (hasExpiry && expiry <= now) return null
+      let total = 0
+      let active = 0
+      for (const day of days ?? []) {
+        if (typeof day?.date !== 'string' || day.date < from || day.date > to) continue
+        const amount = dayCoveredAmount(day, covered, currency)
+        if (amount > 0) {
+          total += amount
+          active += 1
+        }
+      }
+      if (!(total > 0) || active === 0) return null
+      const dailyAverage = total / active
+      let daysLeft = Math.floor(remaining / dailyAverage)
+      let cappedByExpiry = false
+      if (hasExpiry) {
+        const toExpiry = Math.max(0, Math.floor((expiry - now) / 86400000))
+        if (daysLeft > toExpiry) {
+          daysLeft = toExpiry
+          cappedByExpiry = true
+        }
+      }
+      return { total, active, dailyAverage, daysLeft, cappedByExpiry, windowDays }
+    }
+
+    /** Short label for the summary row, e.g. "约可用 189 天". */
+    const coverageLabel = (coverage, t) => {
+      if (coverage === null || coverage === undefined) return ''
+      if (!(coverage.daysLeft > 0)) return t.couponLessThanDay
+      if (coverage.daysLeft >= 1000) return fill(t.couponYears, { n: (coverage.daysLeft / 365).toFixed(1) })
+      return fill(t.couponDays, { n: coverage.daysLeft })
+    }
+
+    /** Hover text: balance, face value, expiry and how the estimate was made. */
+    const couponTitle = (summary, coverage, t, lang) => {
+      if (summary === null) return ''
+      const money = (value) => money2(summary.currency, value)
+      const parts = [t.couponBalance + ' ' + money(summary.remaining)]
+      if (summary.nominal !== null) parts.push(t.couponFace + ' ' + money(summary.nominal))
+      if (summary.used !== null) parts.push(t.couponUsed + ' ' + money(summary.used))
+      if (summary.expiry !== null) parts.push(t.couponExpiry + ' ' + shortDay(summary.expiry, lang))
+      const lines = [parts.join(' · ')]
+      if (coverage !== null && coverage !== undefined) {
+        lines.push(
+          fill(t.couponAvg, {
+            window: coverage.windowDays,
+            days: coverage.active,
+            money: money(coverage.dailyAverage),
+            total: money(coverage.total),
+          }),
+        )
+        if (coverage.cappedByExpiry) lines.push(t.couponCapped)
+      } else if (summary.remaining > 0) {
+        lines.push(t.couponNoUsage)
+      }
+      if (summary.count > 1) lines.push(fill(t.couponSheets, { n: summary.count }))
+      if (summary.error !== '') lines.push(t.couponStale + ': ' + summary.error)
+      const stamp =
+        summary.at === null
+          ? ''
+          : ' · ' +
+            t.updated +
+            ' ' +
+            new Date(summary.at).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+      lines.push(t.couponSource + stamp)
+      return lines.join('\n')
+    }
+
     const todayKey = () => {
       try {
         return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
@@ -201,6 +386,8 @@ window.__ModuleLoader__.load({
       .uhm-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
       .uhm-sum { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
       .uhm-sum b { color: var(--dsw-alias-label-primary); font-weight: 600; }
+      .uhm-coupon { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+      .uhm-coupon b { color: var(--dsw-alias-label-primary); font-weight: 600; }
       .uhm-detail { display: flex; flex-direction: column; gap: 4px; }
       .uhm-dhead { display: flex; align-items: center; gap: 6px; }
       .uhm-back { padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-primary); font-size: 11.5px; cursor: pointer; font-family: inherit; }
@@ -260,9 +447,12 @@ window.__ModuleLoader__.load({
         return Number.isFinite(stored) && stored >= 0 && stored < PALETTES.length ? stored : 0
       })
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
+      const [coupon, setCoupon] = useState({ status: 'off', data: null })
       const [selected, setSelected] = useState(null)
       const [fromCollapsed, setFromCollapsed] = useState(false)
       const [cursor, setCursor] = useState(null)
+      /** Only the newest poll may publish; a slow earlier reply is dropped. */
+      const loadTicket = useRef(0)
 
       useEffect(() => {
         if (locale === undefined || locale === null || typeof locale.subscribe !== 'function') return undefined
@@ -270,21 +460,53 @@ window.__ModuleLoader__.load({
         return typeof unsubscribe === 'function' ? unsubscribe : undefined
       }, [locale])
 
+      /**
+       * Ask the sibling `dsh-aliyun-coupon` plugin for its cached snapshot. It is a
+       * same-origin GET on the local host; any failure leaves the row hidden rather
+       * than reporting an error for a plugin the user may not have installed.
+       */
+      const loadCoupon = useCallback(async (data, ticket) => {
+        const integration = data?.integrations?.aliyunCoupon
+        if (
+          integration === undefined ||
+          integration === null ||
+          integration.enabled !== true ||
+          typeof integration.route !== 'string'
+        ) {
+          if (ticket === loadTicket.current) setCoupon({ status: 'off', data: null })
+          return
+        }
+        try {
+          const response = await fetch(integration.route, { headers: { accept: 'application/json' } })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          const payload = await response.json()
+          if (ticket !== loadTicket.current) return
+          setCoupon({ status: 'ready', data: payload })
+        } catch {
+          if (ticket === loadTicket.current) setCoupon({ status: 'off', data: null })
+        }
+      }, [])
+
       const load = useCallback(async () => {
+        const ticket = (loadTicket.current += 1)
         try {
           const response = await fetch('/api/usage-heatmap', { headers: { accept: 'application/json' } })
           if (!response.ok) throw new Error('HTTP ' + response.status)
           const data = await response.json()
           if (!data || data.ok !== true) throw new Error(data?.error ?? 'invalid payload')
+          if (ticket !== loadTicket.current) return
           setState({ status: 'ready', data, error: null })
+          await loadCoupon(data, ticket)
         } catch (error) {
+          // A slow earlier poll must not overwrite a newer successful one.
+          if (ticket !== loadTicket.current) return
           setState((current) => ({
             status: current.data === null ? 'error' : 'stale',
             data: current.data,
             error: error instanceof Error ? error.message : String(error),
           }))
         }
-      }, [])
+      }, [loadCoupon])
 
       useEffect(() => {
         if (wide === false) return undefined
@@ -381,6 +603,44 @@ window.__ModuleLoader__.load({
         }
         return parts.join(' · ')
       }
+
+      // Coupon collaboration: the host half decides which routes a voucher can pay
+      // for; the browser half reads the snapshot and does the arithmetic locally.
+      const couponSummaryValue = coupon.status === 'ready' ? couponSummary(coupon.data) : null
+      const couponIntegration = data?.integrations?.aliyunCoupon
+      const couponProviders = Array.isArray(couponIntegration?.providers) ? couponIntegration.providers : []
+      const windowRaw = Number(couponIntegration?.windowDays)
+      const couponWindow = Number.isFinite(windowRaw) && windowRaw > 0 ? Math.round(windowRaw) : 7
+      const couponCoverageValue =
+        couponSummaryValue === null
+          ? null
+          : couponCoverage({
+              days: data?.days ?? [],
+              providers: couponProviders,
+              currency: couponSummaryValue.currency,
+              remaining: couponSummaryValue.remaining,
+              expiry: couponSummaryValue.expiry,
+              windowDays: couponWindow,
+              from: shiftDate(today, -(couponWindow - 1)),
+              to: today,
+            })
+      const couponRemaining = couponSummaryValue !== null && couponSummaryValue.remaining > 0
+      const couponRow =
+        couponSummaryValue === null
+          ? null
+          : h(
+              'div',
+              {
+                className: 'uhm-coupon',
+                title: couponTitle(couponSummaryValue, couponCoverageValue, t, lang),
+              },
+              h('span', null, t.coupon + ' '),
+              h('b', null, money2(couponSummaryValue.currency, couponSummaryValue.remaining)),
+              couponRemaining ? null : h('span', null, ' · ' + t.couponUsedUp),
+              couponRemaining && couponCoverageValue !== null
+                ? h('span', null, ' · ' + coverageLabel(couponCoverageValue, t))
+                : null,
+            )
       const shiftMonth = (delta) => {
         const date = new Date(Date.UTC(month.year, month.monthIndex + delta, 1))
         setCursor({ year: date.getUTCFullYear(), monthIndex: date.getUTCMonth() })
@@ -487,7 +747,16 @@ window.__ModuleLoader__.load({
           ...palette.colors.map((color, index) => h('i', { key: 'l' + index, style: { background: color } })),
           h('span', null, t.more),
         )
-        return h('div', { 'data-dsh-uhm': '' }, h(Style), header, h('div', { className: 'uhm-grid uhm-week' }, strip), legend, summary)
+        return h(
+          'div',
+          { 'data-dsh-uhm': '' },
+          h(Style),
+          header,
+          h('div', { className: 'uhm-grid uhm-week' }, strip),
+          legend,
+          summary,
+          couponRow,
+        )
       }
 
       const toolbar = h(
@@ -537,7 +806,7 @@ window.__ModuleLoader__.load({
             rows.push(
               h(
                 'div',
-                { className: 'uhm-row', key: model.model },
+                { className: 'uhm-row', key: model.provider + '\u0000' + model.model },
                 h('span', { className: 'n', title: model.model }, model.model),
                 h('span', { className: 't' }, tokens(model.tokens)),
                 h('span', { className: 'c' }, model.cost === null ? badgeFor(model) : moneyOf(model.cost)),
@@ -570,6 +839,18 @@ window.__ModuleLoader__.load({
           setSelected(next)
           setCursor({ year: Number(next.slice(0, 4)), monthIndex: Number(next.slice(5, 7)) - 1 })
         }
+        // Never claim more coverage than the voucher still holds or than it has
+        // until expiry; an expired snapshot covers nothing.
+        const couponUsable =
+          couponSummaryValue !== null &&
+          couponRemaining &&
+          (couponSummaryValue.expiry === null || couponSummaryValue.expiry > Date.now())
+        const coveredCost = !couponUsable
+          ? 0
+          : Math.min(
+              dayCoveredAmount(day, couponProviders, couponSummaryValue.currency),
+              couponSummaryValue.remaining,
+            )
         body = h(
           'div',
           { className: 'uhm-detail' },
@@ -607,7 +888,13 @@ window.__ModuleLoader__.load({
                   ' · ' +
                   day.requests +
                   ' ' +
-                  t.requests,
+                  t.requests +
+                  (coveredCost > 0
+                    ? ' · ' +
+                      t.couponCovered +
+                      ' ' +
+                      money2(couponSummaryValue.currency, coveredCost)
+                    : ''),
               ),
           day === undefined ? null : h('div', { className: 'uhm-rows' }, rows),
         )
@@ -681,10 +968,10 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, selected === null ? toolbar : null, body, summary, foot)
+      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, selected === null ? toolbar : null, body, summary, couponRow, foot)
     }
 
-    return {
+    const plugin = {
       inject: ['slots'],
       apply(ctx) {
         const locale = ctx.get?.('locale')
@@ -696,5 +983,12 @@ window.__ModuleLoader__.load({
         )
       },
     }
+    // Non-enumerable test seam: the pure voucher helpers are readable from a
+    // Node test without taking part in the plugin object the slot runtime sees.
+    Object.defineProperty(plugin, 'helpers', {
+      value: { money2, couponSummary, dayCoveredAmount, couponCoverage, coverageLabel, couponTitle },
+      enumerable: false,
+    })
+    return plugin
   },
 })
