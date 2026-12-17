@@ -55,6 +55,9 @@ window.__ModuleLoader__.load({
         expand: '展开热力图',
         sources: '来源',
         models: '模型',
+        dayScope: '按日',
+        monthScope: '按月',
+        daysCount: '{n} 天有记录',
         openBreakdown: '点开查看本月来源与模型明细',
         noBreakdown: '本月没有用量记录',
       },
@@ -92,6 +95,9 @@ window.__ModuleLoader__.load({
         expand: 'Expand heatmap',
         sources: 'Source',
         models: 'Model',
+        dayScope: 'Day',
+        monthScope: 'Month',
+        daysCount: '{n} days with usage',
         openBreakdown: 'Open this month by source and model',
         noBreakdown: 'No usage this month',
       },
@@ -211,6 +217,9 @@ window.__ModuleLoader__.load({
     const byProviderModel = (days, prefix) =>
       groupByProvider(aggregateMonth(days, prefix, (model) => model.provider + '\u0000' + model.model))
 
+    /** Fill `{name}` placeholders in a string template. */
+    const fill = (template, values) => String(template).replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? ''))
+
     const todayKey = () => {
       try {
         return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
@@ -280,6 +289,8 @@ window.__ModuleLoader__.load({
       .uhm-group .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .uhm-group .t { color: var(--dsw-alias-label-secondary); font-weight: 400; }
       .uhm-group .c { font-weight: 600; }
+      .uhm-group[role='button'] { cursor: pointer; }
+      .uhm-group[role='button']:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.10)); border-radius: 3px; }
       .uhm-state { font-size: 11px; color: var(--dsw-alias-label-secondary); padding: 4px 0; text-align: center; }
       .uhm-state[data-error='true'] { color: var(--dsw-alias-state-error-primary, #ef4444); }
       .uhm-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9.5px; line-height: 12px; color: var(--dsw-alias-label-secondary); }
@@ -329,9 +340,11 @@ window.__ModuleLoader__.load({
         return Number.isFinite(stored) && stored >= 0 && stored < PALETTES.length ? stored : 0
       })
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
-      const [selected, setSelected] = useState(null)
-      /** Month view split by provider or by model; null shows the calendar. */
-      const [breakdown, setBreakdown] = useState(null)
+      /**
+       * Open detail panel: null shows the calendar, otherwise it carries the range
+       * (`day` with a date, or `month`) and the dimension being displayed.
+       */
+      const [detail, setDetail] = useState(null)
       const [fromCollapsed, setFromCollapsed] = useState(false)
       const [cursor, setCursor] = useState(null)
       /** Only the newest poll may publish; a slow earlier reply is dropped. */
@@ -396,6 +409,7 @@ window.__ModuleLoader__.load({
 
       const valueOf = useCallback((day) => (day === undefined ? 0 : day.tokens), [])
 
+      const monthPrefix = `${month.year}-${pad2(month.monthIndex + 1)}`
       const cells = useMemo(() => monthCells(month.year, month.monthIndex), [month])
       const max = Math.max(0, ...cells.filter(Boolean).map((date) => valueOf(dayMap.get(date))))
       const level = (value) => {
@@ -467,15 +481,14 @@ window.__ModuleLoader__.load({
       const toggleCollapsed = () => {
         const next = !collapsed
         setFromCollapsed(false)
-        setBreakdown(null)
-        // Collapsing always leaves the day detail behind, so re-expanding shows the month grid.
-        if (next) setSelected(null)
+        // Collapsing always closes the panel, so re-expanding shows the month grid.
+        if (next) setDetail(null)
         setCollapsed(next)
         writeStored(STORAGE_COLLAPSED, next ? '1' : '0')
       }
-      /** Leaving a day detail that was opened from the collapsed strip returns to it. */
+      /** Leaving a detail that was opened from the collapsed strip returns to it. */
       const closeDetail = () => {
-        setSelected(null)
+        setDetail(null)
         if (fromCollapsed) {
           setFromCollapsed(false)
           setCollapsed(true)
@@ -519,10 +532,8 @@ window.__ModuleLoader__.load({
         t.week + ' ' + rangeLabel(sumSince(shiftDate(today, -6))),
         t.month + ' ' + rangeLabel(sumSince(shiftDate(today, -29))),
       ].join('\n')
-      const toggleBreakdown = () => {
-        setSelected(null)
-        setBreakdown((current) => (current === null ? 'provider' : null))
-      }
+      const toggleBreakdown = () =>
+        setDetail((current) => (current === null ? { scope: 'month', date: null, dimension: 'source' } : null))
       const summaryNode = (interactive) =>
         h(
           'div',
@@ -577,7 +588,7 @@ window.__ModuleLoader__.load({
                   setFromCollapsed(true)
                   setCollapsed(false)
                   writeStored(STORAGE_COLLAPSED, '0')
-                  setSelected(date)
+                  setDetail((current) => ({ scope: 'day', date, dimension: current?.dimension ?? 'source' }))
                 },
               },
               h('span', null, String(Number(date.slice(8, 10)))),
@@ -641,95 +652,93 @@ window.__ModuleLoader__.load({
           h('div', null, t.failed + ': ' + state.error),
           h('button', { type: 'button', className: 'uhm-refresh', onClick: () => void load() }, t.retry),
         )
-      } else if (selected !== null) {
-        const day = dayMap.get(selected)
-        // One group per provider, its own models underneath: the same model through
-        // two routes is listed twice, never added together.
-        const groups = groupByProvider(
-          (day?.models ?? []).map((model) => ({
-            provider: model.provider,
-            model: model.model,
-            tokens: Number(model.tokens) || 0,
-            requests: Number(model.requests) || 0,
-            costs: model.cost === null || model.cost === undefined ? {} : { [model.cost.currency]: Number(model.cost.amount) || 0 },
-            badge: model.cost === null ? badgeFor(model) : moneyOf(model.cost),
-          })),
-        )
-        const rows = []
-        for (const group of groups) {
-          rows.push(
-            h(
-              'div',
-              { className: 'uhm-group', key: 'g:' + group.name },
-              h('span', { className: 'n' }, group.name),
-              h('span', { className: 't' }, tokens(group.tokens)),
-              h('span', { className: 'c' }, costsText(group.costs) || ''),
-            ),
-          )
-          for (const row of group.rows) {
-            rows.push(
-              h(
-                'div',
-                { className: 'uhm-row', key: 'r:' + group.name + ':' + row.model },
-                h('span', { className: 'n', title: row.model }, row.model),
-                h('span', { className: 't' }, tokens(row.tokens)),
-                h('span', { className: 'c' }, row.badge),
-              ),
+      } else if (detail !== null) {
+        const isDay = detail.scope === 'day'
+        // Rows always carry provider + model; the dimension decides how many of the
+        // two are printed, so totals are never merged across providers.
+        const sourceRows = isDay
+          ? (dayMap.get(detail.date)?.models ?? []).map((model) => ({
+              provider: model.provider,
+              model: model.model,
+              tokens: Number(model.tokens) || 0,
+              requests: Number(model.requests) || 0,
+              costs:
+                model.cost === null || model.cost === undefined
+                  ? {}
+                  : { [model.cost.currency]: Number(model.cost.amount) || 0 },
+              fallback: model.cost === null ? badgeFor(model) : '',
+            }))
+          : aggregateMonth(data?.days, monthPrefix, (model) => model.provider + '\u0000' + model.model).map(
+              (row) => ({
+                provider: row.provider,
+                model: row.model,
+                tokens: row.tokens,
+                requests: row.requests,
+                costs: row.costs,
+                fallback: t.tokenOnly,
+              }),
             )
-          }
-        }
-        const shiftSelected = (delta) => {
-          const next = shiftDate(selected, delta)
-          setSelected(next)
-          setCursor({ year: Number(next.slice(0, 4)), monthIndex: Number(next.slice(5, 7)) - 1 })
-        }
-        body = h(
-          'div',
-          { className: 'uhm-detail' },
-          h(
-            'div',
-            { className: 'uhm-dhead' },
-            h('button', { type: 'button', className: 'uhm-back', onClick: closeDetail }, t.back),
-          ),
-          h(
-            'div',
-            { className: 'uhm-dhead' },
-            h(
-              'button',
-              { type: 'button', style: navStyle, title: t.prevDay, 'aria-label': t.prevDay, onClick: () => shiftSelected(-1) },
-              '‹',
-            ),
-            h('span', { className: 'uhm-date' }, selected),
-            h(
-              'button',
-              { type: 'button', style: navStyle, title: t.nextDay, 'aria-label': t.nextDay, onClick: () => shiftSelected(1) },
-              '›',
-            ),
-          ),
-          day === undefined
-            ? h('div', { className: 'uhm-state' }, t.noDay)
-            : h(
-                'div',
-                { className: 'uhm-dtot' },
-                tokens(day.tokens) +
-                  ' tokens' +
-                  (costsText(day.costs) !== '' ? ' · ' + costsText(day.costs) : '') +
-                  ((day.tokenOnlyTokens ?? 0) > 0 && day.tokens > 0
-                    ? ' · 仅token ' + Math.round((day.tokenOnlyTokens / day.tokens) * 100) + '%'
-                    : '') +
-                  ' · ' +
-                  day.requests +
-                  ' ' +
-                  t.requests,
-              ),
-          day === undefined ? null : h('div', { className: 'uhm-rows' }, rows),
+        const groups = groupByProvider(sourceRows)
+        const totals = groups.reduce(
+          (sum, group) => {
+            sum.tokens += group.tokens
+            sum.requests += group.requests
+            for (const [currency, amount] of Object.entries(group.costs)) {
+              sum.costs[currency] = (sum.costs[currency] ?? 0) + amount
+            }
+            return sum
+          },
+          { tokens: 0, requests: 0, costs: {} },
         )
-      } else if (breakdown !== null) {
-        const prefix = `${month.year}-${pad2(month.monthIndex + 1)}`
-        const providerTotals = byProvider(data?.days, prefix).slice(0, 8)
-        const providerGroups = byProviderModel(data?.days, prefix).slice(0, 6)
-        const tabs = [
-          ['provider', t.sources],
+        const daysWithUsage = isDay
+          ? 0
+          : (data?.days ?? []).filter((day) => day.date.startsWith(monthPrefix) && day.tokens > 0).length
+        const totalsText =
+          tokens(totals.tokens) +
+          ' tokens' +
+          (costsText(totals.costs) !== '' ? ' · ' + costsText(totals.costs) : '') +
+          ' · ' +
+          totals.requests +
+          ' ' +
+          t.requests +
+          (isDay ? '' : ' · ' + fill(t.daysCount, { n: daysWithUsage }))
+
+        const stepRange = (delta) => {
+          if (isDay) {
+            const next = shiftDate(detail.date, delta)
+            setCursor({ year: Number(next.slice(0, 4)), monthIndex: Number(next.slice(5, 7)) - 1 })
+            setDetail({ ...detail, date: next })
+            return
+          }
+          shiftMonth(delta)
+        }
+        const switchScope = (scope) => {
+          if (scope === detail.scope) return
+          if (scope === 'month') {
+            setDetail({ ...detail, scope: 'month' })
+            return
+          }
+          const fallback = monthPrefix === today.slice(0, 7) ? today : `${monthPrefix}-01`
+          setDetail({ ...detail, scope: 'day', date: detail.date ?? fallback })
+        }
+        const scopeTabs = [
+          ['day', t.dayScope],
+          ['month', t.monthScope],
+        ].map(([key, label]) =>
+          h(
+            'button',
+            {
+              key,
+              type: 'button',
+              className: 'uhm-tab',
+              'data-active': detail.scope === key ? 'true' : 'false',
+              onClick: () => switchScope(key),
+            },
+            label,
+          ),
+        )
+        const dimTabs = [
+          ['source', t.sources],
           ['model', t.models],
         ].map(([key, label]) =>
           h(
@@ -738,61 +747,104 @@ window.__ModuleLoader__.load({
               key,
               type: 'button',
               className: 'uhm-tab',
-              'data-active': breakdown === key ? 'true' : 'false',
-              onClick: () => setBreakdown(key),
+              'data-active': detail.dimension === key ? 'true' : 'false',
+              onClick: () => setDetail({ ...detail, dimension: key }),
             },
             label,
           ),
         )
+        const rangeText = isDay
+          ? detail.date
+          : lang === 'zh'
+            ? `${month.year}年${month.monthIndex + 1}月`
+            : monthPrefix
+        const rowsNode =
+          groups.length === 0
+            ? h('div', { className: 'uhm-state' }, isDay ? t.noDay : t.noBreakdown)
+            : h(
+                'div',
+                { className: 'uhm-rows' },
+                groups.flatMap((group) => [
+                  h(
+                    'div',
+                    {
+                      className: 'uhm-group',
+                      key: 'g:' + group.name,
+                      ...(detail.dimension === 'source'
+                        ? {
+                            role: 'button',
+                            tabIndex: 0,
+                            title: t.models,
+                            onClick: () => setDetail({ ...detail, dimension: 'model' }),
+                            onKeyDown: (event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                setDetail({ ...detail, dimension: 'model' })
+                              }
+                            },
+                          }
+                        : {}),
+                    },
+                    h('span', { className: 'n' }, group.name),
+                    h('span', { className: 't' }, tokens(group.tokens)),
+                    h('span', { className: 'c' }, costsText(group.costs) || ''),
+                  ),
+                  ...(detail.dimension === 'model'
+                    ? group.rows.map((row) =>
+                        h(
+                          'div',
+                          { className: 'uhm-row', key: 'r:' + group.name + ':' + row.model },
+                          h('span', { className: 'n', title: row.model }, row.model),
+                          h('span', { className: 't' }, tokens(row.tokens)),
+                          h('span', { className: 'c' }, costsText(row.costs) || row.fallback),
+                        ),
+                      )
+                    : []),
+                ]),
+              )
         body = h(
           'div',
-          { className: 'uhm-detail' },
+          {
+            className: 'uhm-detail',
+            onKeyDown: (event) => {
+              if (event.key === 'Escape') closeDetail()
+            },
+          },
           h(
             'div',
             { className: 'uhm-dhead' },
-            h('button', { type: 'button', className: 'uhm-back', onClick: () => setBreakdown(null) }, t.back),
+            h('button', { type: 'button', className: 'uhm-back', onClick: closeDetail }, t.back),
+            h('div', { className: 'uhm-tabs' }, ...scopeTabs),
           ),
-          h('div', { className: 'uhm-tabs' }, ...tabs),
-          breakdown === 'model'
-            ? providerGroups.length === 0
-              ? h('div', { className: 'uhm-state' }, t.noBreakdown)
-              : h(
-                  'div',
-                  { className: 'uhm-rows' },
-                  providerGroups.flatMap((group) => [
-                    h(
-                      'div',
-                      { className: 'uhm-group', key: 'g:' + group.name },
-                      h('span', { className: 'n' }, group.name),
-                      h('span', { className: 't' }, tokens(group.tokens)),
-                      h('span', { className: 'c' }, costsText(group.costs) || ''),
-                    ),
-                    ...group.rows.map((row) =>
-                      h(
-                        'div',
-                        { className: 'uhm-row', key: 'r:' + group.name + ':' + row.model },
-                        h('span', { className: 'n', title: row.model }, row.model),
-                        h('span', { className: 't' }, tokens(row.tokens)),
-                        h('span', { className: 'c' }, costsText(row.costs) || t.tokenOnly),
-                      ),
-                    ),
-                  ]),
-                )
-            : providerTotals.length === 0
-              ? h('div', { className: 'uhm-state' }, t.noBreakdown)
-              : h(
-                  'div',
-                  { className: 'uhm-rows' },
-                  providerTotals.map((row) =>
-                    h(
-                      'div',
-                      { className: 'uhm-row', key: row.name },
-                      h('span', { className: 'n', title: row.name }, row.name),
-                      h('span', { className: 't' }, tokens(row.tokens)),
-                      h('span', { className: 'c' }, costsText(row.costs) || t.tokenOnly),
-                    ),
-                  ),
-                ),
+          h(
+            'div',
+            { className: 'uhm-dhead' },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: navStyle,
+                title: isDay ? t.prevDay : t.prevMonth,
+                'aria-label': isDay ? t.prevDay : t.prevMonth,
+                onClick: () => stepRange(-1),
+              },
+              '‹',
+            ),
+            h('span', { className: 'uhm-date' }, rangeText),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: navStyle,
+                title: isDay ? t.nextDay : t.nextMonth,
+                'aria-label': isDay ? t.nextDay : t.nextMonth,
+                onClick: () => stepRange(1),
+              },
+              '›',
+            ),
+          ),
+          h('div', { className: 'uhm-tabs' }, ...dimTabs),
+          h('div', { className: 'uhm-dtot' }, totalsText),
+          rowsNode,
         )
       } else {
         const grid = []
@@ -825,8 +877,7 @@ window.__ModuleLoader__.load({
                 'aria-label': date + ' ' + tokens(value),
                 onClick: () => {
                   if (date > today) return
-                  setBreakdown(null)
-                  setSelected(date)
+                  setDetail((current) => ({ scope: 'day', date, dimension: current?.dimension ?? 'source' }))
                 },
               },
               h('span', null, String(Number(date.slice(8, 10)))),
@@ -865,7 +916,7 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, selected === null ? toolbar : null, body, summary, foot)
+      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, detail === null ? toolbar : null, body, summary, foot)
     }
 
     const plugin = {

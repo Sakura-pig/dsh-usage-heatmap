@@ -65,10 +65,10 @@ If the card does not appear, first check that the plugin entry is enabled and sh
 ## Usage
 
 - **Expand / collapse**: click the "Usage heatmap" title. Collapsed shows the title, the current week, the legend, and one Today … summary line (hover it for last 7 days / last 30 days).
-- **Summary row**: below the calendar it shows only `Today <tokens> · <amount>`; hovering reveals today / last 7 days / last 30 days, and clicking opens the month breakdown.
-- **Month breakdown**: the summary row opens two tabs. `Source` totals the month per route; `Model` is grouped by source — a source subtotal followed by its own models, so a model used through two routes appears under each and is never merged. Switching months follows, `‹ Back` returns to the calendar.
+- **Summary row**: below the calendar it shows only `Today <tokens> · <amount>`; hovering reveals today / last 7 days / last 30 days, and clicking opens the detail panel in month scope.
+- **Detail panel (day and month in one)**: the top row switches `Day` / `Month` and keeps the current `Source` / `Model` dimension; `‹ … ›` steps one day or one month. `Source` lists a subtotal per route and clicking a row drills into `Model`; `Model` is grouped by source — a subtotal followed by that route's own models, so a model used through two routes appears under each and is never merged. `‹ Back` or `Esc` returns to the calendar.
 - **Switch month**: `‹ 2026-11 ›`; click the month label to return to the current month.
-- **Day detail**: click a day cell. Rows are grouped by source as well (source subtotal, then its models); `‹ Back` returns to the calendar and `‹ date ›` steps by day.
+- **Day detail**: clicking a day cell opens the same panel in `Day` scope; `Day` / `Month` switches range without losing the dimension.
 - **Palette**: the swatch on the right cycles four data palettes; the choice is stored in localStorage.
 - **Platform bill**: the footer link opens the DeepSeek platform.
 - **Refresh**: every 60 seconds, and when the page becomes visible or the window gains focus.
