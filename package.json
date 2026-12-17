@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-usage-heatmap",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -31,7 +31,9 @@
     "dsh": ">=0.2.2-rc.3 <0.4.0-0"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,

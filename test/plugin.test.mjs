@@ -445,37 +445,32 @@ test('migrates a version 2 history file to version 3', async () => {
   assert.equal(JSON.parse(readFileSync(join(storage, 'history.json'), 'utf8')).version, 3)
 })
 
-test('announces the coupon integration and auto-detects Alibaba routes', async () => {
+test('announces the coupon interface with the integration off by default', async () => {
   const home = makeHome()
   writeJsonl(home, 's1', [
     record({ seq: 1, time: bj(2026, 11, 16, 10, 0), provider: 'qianwen', model: 'deepseek-v4.1-flash', usage: usage({ inputTokens: 1000 }) }),
     record({ seq: 2, time: bj(2026, 11, 16, 10, 0), provider: 'deepseek-official', usage: usage({ inputTokens: 1000 }) }),
   ])
   const payload = await run(home)
-  assert.deepEqual(payload.integrations.aliyunCoupon, {
-    enabled: true,
-    route: '/api/dsh-aliyun-coupon/overview',
-    windowDays: 7,
-    providers: ['qianwen'],
-  })
+  const integration = payload.integrations.aliyunCoupon
+  assert.equal(integration.enabled, false, 'the interface ships switched off')
+  assert.match(integration.route, /^\/api\/[a-z0-9-]+\/overview$/, 'default route is a same-origin path')
+  assert.deepEqual(integration.providers, ['qianwen'], 'only voucher-capable routes are announced')
 })
 
-test('lets config override the coupon integration', async () => {
+test('lets config enable the coupon interface and override its options', async () => {
   const home = makeHome()
   writeJsonl(home, 's1', [
     record({ time: bj(2026, 11, 16, 10, 0), provider: 'qianwen', model: 'deepseek-v4.1-flash', usage: usage({ inputTokens: 1000 }) }),
   ])
   const payload = await run(home, {
-    coupon: { enabled: false, route: '/api/other/overview', windowDays: 500, providers: ['qianwen', 'my-relay'] },
+    coupon: { enabled: true, route: '/api/other/overview', providers: ['qianwen', 'my-relay'] },
   })
-  assert.deepEqual(payload.integrations.aliyunCoupon, {
-    enabled: false,
-    route: '/api/other/overview',
-    windowDays: 90,
-    providers: ['qianwen', 'my-relay'],
-  })
-  const fallback = await run(home, { coupon: { route: 'https://example.com/overview' } })
-  assert.equal(fallback.integrations.aliyunCoupon.route, '/api/dsh-aliyun-coupon/overview')
+  assert.equal(payload.integrations.aliyunCoupon.enabled, true)
+  assert.equal(payload.integrations.aliyunCoupon.route, '/api/other/overview')
+  assert.deepEqual(payload.integrations.aliyunCoupon.providers, ['qianwen', 'my-relay'])
+  const fallback = await run(home, { coupon: { enabled: true, route: 'https://example.com/overview' } })
+  assert.match(fallback.integrations.aliyunCoupon.route, /^\/api\/[a-z0-9-]+\/overview$/)
 })
 
 test('keeps the coupon route on the same origin and normalises its options', async () => {
@@ -484,13 +479,14 @@ test('keeps the coupon route on the same origin and normalises its options', asy
     record({ time: bj(2026, 11, 16, 10, 0), provider: 'qianwen', model: 'deepseek-v4.1-flash', usage: usage({ inputTokens: 1000 }) }),
   ])
   for (const route of ['//evil.example/steal', '/\\evil.example/steal', 'http://evil.example/x']) {
-    const payload = await run(home, { coupon: { route } })
-    assert.equal(payload.integrations.aliyunCoupon.route, '/api/dsh-aliyun-coupon/overview', `${JSON.stringify(route)} is not same-origin`)
+    const payload = await run(home, { coupon: { enabled: true, route } })
+    assert.match(
+      payload.integrations.aliyunCoupon.route,
+      /^\/api\/[a-z0-9-]+\/overview$/,
+      `${JSON.stringify(route)} is not same-origin`,
+    )
   }
-  const cleaned = await run(home, {
-    coupon: { windowDays: null, providers: [' qianwen ', 'qianwen', '', 7] },
-  })
-  assert.equal(cleaned.integrations.aliyunCoupon.windowDays, 7, 'a missing window falls back to the default')
+  const cleaned = await run(home, { coupon: { enabled: true, providers: [' qianwen ', 'qianwen', '', 7] } })
   assert.deepEqual(cleaned.integrations.aliyunCoupon.providers, ['qianwen'])
 })
 
@@ -535,16 +531,30 @@ test('keeps a version 2 archive split on an Alibaba route as a legacy estimate',
   assert.equal(saved.days['2026-12-19'].m['qianwen\u0000deepseek-v4.1-flash'].r, 'legacy', 'legacy provenance survives the migration')
 })
 
-test('reports Alibaba route rules in the pricing metadata', async () => {
+test('reports one uniform entry per provider profile', async () => {
   const home = makeHome()
   writeJsonl(home, 's1', [
     record({ time: bj(2026, 11, 16, 10, 0), provider: 'qianwen', model: 'deepseek-v4.1-flash', usage: usage({ inputTokens: 1000 }) }),
   ])
   const payload = await run(home)
-  assert.equal(payload.pricing.routes.length, 1)
-  assert.equal(payload.pricing.routes[0].label, 'Alibaba')
-  assert.equal(payload.pricing.routes[0].source, 'https://docs.bailian.console.aliyun.com/zh/model-studio/deepseek-v4-1-flash.md')
-  assert.deepEqual(payload.pricing.routes[0].offPeak, { start: 22, end: 8 })
+  const ids = payload.pricing.providers.map((entry) => entry.id)
+  assert.deepEqual(ids, ['deepseek', 'alibaba'])
+  for (const entry of payload.pricing.providers) {
+    assert.equal(typeof entry.id, 'string')
+    assert.equal(typeof entry.match, 'string')
+    assert.equal(typeof entry.label, 'string')
+    assert.equal(typeof entry.currency, 'string')
+    assert.equal(typeof entry.source, 'string')
+    assert.equal(typeof entry.updated, 'string')
+    assert.ok(entry.peak && typeof entry.peak.kind === 'string')
+    assert.ok(Array.isArray(entry.prices))
+  }
+  const deepseek = payload.pricing.providers.find((entry) => entry.id === 'deepseek')
+  assert.deepEqual(deepseek.peak.windows, [[9, 12], [14, 18]])
+  const alibaba = payload.pricing.providers.find((entry) => entry.id === 'alibaba')
+  assert.deepEqual(alibaba.peak, { kind: 'off-peak-window', window: { start: 22, end: 8 } })
+  assert.equal(alibaba.prices.length, 1)
+  assert.equal(alibaba.currency, 'CNY')
 })
 
 // ---------------------------------------------------------------- browser helpers
@@ -570,22 +580,17 @@ const zhStrings = {
   couponFace: '面值',
   couponUsed: '已用',
   couponExpiry: '到期',
-  couponDays: '约可用 {n} 天',
-  couponYears: '约可用 {n} 年',
-  couponLessThanDay: '不足 1 天',
-  couponAvg: '按近 {window} 天中有用量的 {days} 天估算：日均 {money}，合计 {total}',
-  couponCapped: '可用天数受到期日限制',
   couponSheets: '共 {n} 张券',
   couponEstimate: '估算',
   updated: '更新于',
 }
 
-test('browser helpers summarise a coupon snapshot and its coverage', async () => {
+// The browser half keeps the interface and the snapshot reader; no estimate.
+test('browser helpers expose the coupon interface without rendering by default', async () => {
   const client = await loadClientPlugin()
-  const { couponSummary, couponCoverage, coverageLabel, couponVisible, couponTitle, dayCoveredAmount, money2 } =
-    client.helpers
+  const { couponSummary, couponVisible, couponTitle, money2 } = client.helpers
 
-  assert.equal(couponSummary({ coupon: null }), null, 'unconfigured plugin yields no summary')
+  assert.equal(couponSummary({ coupon: null }), null, 'an unconfigured plugin yields no summary')
   assert.equal(couponSummary({}), null)
   assert.equal(couponSummary(null), null)
   assert.equal(couponSummary({ coupon: { currency: 'CNY', remaining: 'n/a' } }), null, 'a malformed balance is not shown as zero')
@@ -609,86 +614,22 @@ test('browser helpers summarise a coupon snapshot and its coverage', async () =>
   })
   assert.equal(summary.currency, 'CNY')
   close(summary.remaining, 297.6019904714, 'remaining balance')
-  assert.equal(summary.expiry, Date.parse('2027-12-07T01:00:00.000Z'))
+  assert.equal(summary.expiry, Date.parse('2027-12-07T01:00:00.000Z'), 'expiry is the coupon date, not an estimate')
   assert.equal(summary.count, 1)
   assert.equal(money2('CNY', summary.remaining), '¥297.60')
   assert.equal(money2('USD', 0.5), '$0.50')
 
-  const days = [
-    { date: '2026-12-09', models: [{ provider: 'qianwen', cost: { currency: 'CNY', amount: 50 } }] },
-    { date: '2026-12-10', models: [{ provider: 'deepseek-official', cost: { currency: 'CNY', amount: 5 } }] },
-    {
-      date: '2026-12-16',
-      models: [
-        { provider: 'qianwen', cost: { currency: 'CNY', amount: 2.545958 } },
-        { provider: 'qianwen', cost: { currency: 'USD', amount: 1 } },
-        { provider: 'qianwen', cost: null },
-        { provider: 'deepseek-official', cost: { currency: 'CNY', amount: 0.795973 } },
-      ],
-    },
-  ]
-  close(dayCoveredAmount(days[2], ['qianwen'], 'CNY'), 2.545958, 'only covered routes in the coupon currency count')
-
-  const now = Date.UTC(2026, 11, 16, 2, 0, 0)
-  const coverage = couponCoverage({
-    days,
-    providers: ['qianwen'],
-    currency: 'CNY',
-    remaining: summary.remaining,
-    expiry: summary.expiry,
-    windowDays: 7,
-    from: '2026-12-10',
-    to: '2026-12-16',
-    now,
-  })
-  assert.equal(coverage.active, 1, 'only active days inside the window count')
-  close(coverage.total, 2.545958, 'days before the window are ignored')
-  assert.equal(coverage.daysLeft, Math.floor(297.6019904714 / 2.545958))
-  assert.equal(coverage.cappedByExpiry, false)
-
-  const capped = couponCoverage({
-    days,
-    providers: ['qianwen'],
-    currency: 'CNY',
-    remaining: 100000,
-    expiry: Date.parse('2026-12-26T00:00:00.000Z'),
-    windowDays: 7,
-    from: '2026-12-10',
-    to: '2026-12-16',
-    now,
-  })
-  assert.equal(capped.cappedByExpiry, true)
-  assert.equal(capped.daysLeft, 9, 'capped at the number of whole days left before expiry')
-  assert.equal(
-    couponCoverage({ days, providers: ['qianwen'], currency: 'CNY', remaining: 10, expiry: now - 1, windowDays: 7, from: '2026-12-10', to: '2026-12-16', now }),
-    null,
-    'an expired snapshot extrapolates no coverage',
-  )
-
-  assert.equal(couponCoverage({ days, providers: [], currency: 'CNY', remaining: 10, expiry: null, windowDays: 7, from: '2026-12-10', to: '2026-12-16', now }), null)
-  assert.equal(couponCoverage({ days, providers: ['qianwen'], currency: 'CNY', remaining: 0, expiry: null, windowDays: 7, from: '2026-12-10', to: '2026-12-16', now }), null)
-
-  assert.equal(coverageLabel(coverage, zhStrings), '约可用 116 天')
-  assert.equal(coverageLabel(capped, zhStrings), '约可用 9 天')
-  assert.equal(coverageLabel({ daysLeft: 0 }, zhStrings), '不足 1 天')
-  assert.equal(coverageLabel({ daysLeft: 1500 }, zhStrings), '约可用 4.1 年')
-  assert.equal(coverageLabel(null, zhStrings), '')
-
-  const title = couponTitle(summary, coverage, zhStrings, 'zh')
+  const title = couponTitle(summary, zhStrings, 'zh')
   assert.match(title, /余额 ¥297\.60/)
   assert.match(title, /面值 ¥300\.00/)
   assert.match(title, /到期 2027\/12\/07/)
-  assert.match(title, /日均 ¥2\.55/)
   assert.match(title, /估算/)
-  assert.match(title, /更新于/)
   assert.doesNotMatch(title, /刷新失败/, 'the tooltip carries no refresh error')
-  const cappedTitle = couponTitle(summary, capped, zhStrings, 'zh')
-  assert.match(cappedTitle, /可用天数受到期日限制/)
+  assert.doesNotMatch(title, /约可用/, 'the tooltip promises no remaining days')
 
-  // The line is silent unless it has a balance and covered usage to report.
-  assert.equal(couponVisible(summary, coverage), true)
-  assert.equal(couponVisible(summary, null), false, 'no covered usage keeps the line silent')
-  assert.equal(couponVisible(null, coverage), false, 'no snapshot keeps the line silent')
-  assert.equal(couponVisible({ remaining: 0 }, coverage), false, 'a used-up voucher stays silent')
-  assert.equal(couponVisible(undefined, undefined), false)
+  // Interface only: the row renders when the host turns the integration on.
+  assert.equal(couponVisible({ enabled: true }, summary), true)
+  assert.equal(couponVisible({ enabled: false }, summary), false, 'off by default')
+  assert.equal(couponVisible(undefined, summary), false, 'a host without the payload renders nothing')
+  assert.equal(couponVisible({ enabled: true }, null), false, 'no snapshot renders nothing')
 })

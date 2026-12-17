@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-12-17
+
+- 回滚代金券行：接口保留（`integrations.aliyunCoupon` 载荷、`coupon.*` 配置、只读路由与浏览器侧读取函数），默认 `coupon.enabled: false`，不再渲染任何内容；即使打开也只显示余额，到期日直接来自券本身（如 2027/12/07）。移除按近期日均消耗外推的「约可用 N 天」，单日明细也不再标注「代金券可抵扣」。
+- 统一各提供方接口：`PROVIDER_PROFILES` 改为单一形状的 `PROFILES`（`id` / `match` / `label` / `currency` / `source` / `updated` / `peak` / `voucher` / `prices`），峰谷规则按 `peak.kind` 交给 `PEAK_RULES`（`vendor-windows`、`off-peak-window`）。DeepSeek 与阿里云现在同构，新增厂商只需加一条数据。
+- `pricing.providers` 逐条给出同一套字段（原先的 `pricing.routes` 只覆盖阿里云）。
+- 测试同步为 32 项：新增「默认关闭」与「provider 档案同构」用例，删除可用天数相关断言。
+
 ## 0.3.0 — 2026-12-16
 
 - 可选的代金券余额行：同机启用 `host-aliyun-coupon` 时，汇总下方显示余额与可用天数（余额大于 0、未到期、窗口内存在可抵扣路由用量时出现），单日明细标注当日可抵扣的估算金额；没有可显示内容时整行不出现。热力图不访问阿里云、不读取对方 AccessKey。新增配置项 `coupon.enabled` / `coupon.route` / `coupon.windowDays` / `coupon.providers`。

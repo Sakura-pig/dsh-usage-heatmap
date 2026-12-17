@@ -85,9 +85,8 @@
         out: 2
         provider: my-relay   # 只对这一条来源生效
     coupon:
-      enabled: true            # 设为 false 关闭代金券协同
+      enabled: false           # 默认关闭；改为 true 才显示余额行
       route: /api/dsh-aliyun-coupon/overview
-      windowDays: 7            # 估算日均消耗的窗口，1–90 天
       providers: [qianwen]     # 可由代金券抵扣的路由；缺省自动取阿里云路由
 ```
 
@@ -95,21 +94,24 @@
 | --- | --- | --- |
 | `providers.<路由名>` | `relay` / `subscription` / `self-hosted`，`currency`、`scale`、`peak`、`quotaTokensPerMonth` | 路由级覆盖 |
 | `prices.<通配符>` | `hit` / `miss` / `out`（每百万 token）、`currency`，可选 `provider` | 模型级价目；通配符支持 `前缀*`、`*后缀`、`*包含*` 与精确匹配 |
-| `coupon.enabled` | 默认 `true` | 关闭代金券协同 |
+| `coupon.enabled` | 默认 `false` | 打开后才在汇总下方显示余额行 |
 | `coupon.route` | 默认同源路径 | 只接受以单个 `/` 开头的同源路径；`//host`、反斜杠与完整 URL 会回退默认值 |
-| `coupon.windowDays` | 默认 7，1–90 | 估算日均消耗的窗口 |
 | `coupon.providers` | 路由名数组 | 视为可由代金券抵扣的路由；缺省自动识别阿里云路由 |
 
-## 代金券协同（可选）
+## 代金券接口（默认关闭）
 
-同机安装并启用 `dsh-aliyun-coupon` 且它已配置只读 AccessKey 时，热力图可在汇总下方增加一行代金券信息。
+同机安装 `dsh-aliyun-coupon` 且它配置了只读 AccessKey 时，热力图**可以**读取它的缓存快照，但默认不显示任何内容，也不会访问阿里云或读取对方的 AccessKey。
 
-- **数据通道**：浏览器向该插件的同源只读路由 `GET /api/dsh-aliyun-coupon/overview` 取一次缓存快照。热力图不访问阿里云，也不读取对方的 AccessKey；该路由只接受回环直连。
-- **显示内容**：`代金券 ¥297.60 · 约可用 119 天`。悬停显示余额、面值、已用、到期日与估算口径。
-- **出现的条件**：余额大于 0、未到期，且窗口内存在可抵扣路由的用量——三项都满足时这一行才出现。没有内容（未装插件、未配置、余额为 0、已过期、窗口内没有可抵扣用量）时整行不显示，只显示其余内容。
-- **可用天数**：窗口内「有用量的天数」的日均消耗外推，按整日计算并受到期日封顶。
-- **单日明细**：当日有可抵扣路由的估算金额时，明细行尾追加 `代金券可抵扣 ¥x.xx`（当日估算、当前余额与到期日三者取小）；快照过期则不标注。
-- **口径**：抵扣金额为估算，实际扣减以阿里云账单为准。
+| 项 | 说明 |
+| --- | --- |
+| 载荷 | `integrations.aliyunCoupon = { enabled, route, providers }`；`enabled` 默认 `false` |
+| 数据通道 | 仅在 `enabled === true` 时，浏览器请求 `GET /api/dsh-aliyun-coupon/overview`（只接受回环直连） |
+| 显示 | 汇总下方一行余额：`代金券 ¥294.49`；悬停显示余额、面值、已用、到期日与更新时间 |
+| 不显示 | 可用天数估算、单日抵扣金额、该插件自身的状态或错误 |
+| 开启 | `coupon.enabled: true`（可选 `route`、`providers`） |
+| 关闭 | `coupon.enabled: false`（默认）或直接删掉 `coupon` 段 |
+
+> 旧版本会按近期日均消耗外推「约可用 N 天」，与到期日（如 2027/12/07）并列时容易被误读，本次已移除该估算。
 
 ## 数据与缓存
 
@@ -134,5 +136,4 @@
 - 阿里云路由只核实了 `deepseek-v4.1-flash` 的刊例价与时段；该路由上其它模型按全局价目估算。
 - 长上下文分档的模型按最短上下文档计价；百度的分时计费未建模，按平峰价计算；OpenAI / Anthropic 的缓存写入使用各自的写作价（未提供时按未命中价）。
 - 套餐 / 订阅制只有在配置了 `kind: subscription` 时才标为套餐；插件不读取套餐额度，也不估算剩余量。
-- 代金券行依赖同机安装并启用的 `dsh-aliyun-coupon`，且它的路由只接受回环直连；经反向代理或隧道访问 Web GUI 时不显示。
-- 色阶按所查看月份的 token 最大值相对分级，不同月份不可直接比较。
+- 代金券接口默认关闭，开启后也只显示余额、不估算可用天数；它依赖同机安装并启用的 `dsh-aliyun-coupon`，且该路由只接受回环直连。

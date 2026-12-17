@@ -58,12 +58,6 @@ window.__ModuleLoader__.load({
         couponFace: '面值',
         couponUsed: '已用',
         couponExpiry: '到期',
-        couponDays: '约可用 {n} 天',
-        couponYears: '约可用 {n} 年',
-        couponLessThanDay: '不足 1 天',
-        couponCovered: '代金券可抵扣',
-        couponAvg: '按近 {window} 天中有用量的 {days} 天估算：日均 {money}，合计 {total}',
-        couponCapped: '可用天数受到期日限制',
         couponSheets: '共 {n} 张券',
         couponEstimate: '估算',
       },
@@ -104,12 +98,6 @@ window.__ModuleLoader__.load({
         couponFace: 'Face value',
         couponUsed: 'Used',
         couponExpiry: 'Expires',
-        couponDays: '~{n} days left',
-        couponYears: '~{n} years left',
-        couponLessThanDay: '<1 day left',
-        couponCovered: 'voucher covers',
-        couponAvg: 'estimated at {money}/day over {days} day(s) with usage in the last {window} (total {total})',
-        couponCapped: 'limited by the expiry date',
         couponSheets: '{n} coupons',
         couponEstimate: 'estimate',
       },
@@ -233,76 +221,20 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Estimated money one day spent on the routes a voucher can pay for. */
-    const dayCoveredAmount = (day, providers, currency) => {
-      const covered = providers instanceof Set ? providers : new Set(providers ?? [])
-      let total = 0
-      for (const model of day?.models ?? []) {
-        if (!covered.has(model.provider)) continue
-        const cost = model.cost
-        if (cost === null || cost === undefined || typeof cost !== 'object') continue
-        if (cost.currency !== currency) continue
-        const amount = Number(cost.amount)
-        if (Number.isFinite(amount) && amount > 0) total += amount
-      }
-      return total
-    }
-
     /**
-     * Days a voucher lasts at the recent pace: covered spend in the window divided
-     * by the number of days that actually had covered spend, capped by expiry.
-     * Returns null when there is nothing to extrapolate from.
+     * The voucher line is an interface, not a feature: it renders only when the host
+     * payload enables the integration, and nothing here estimates how long a
+     * balance lasts.
      */
-    const couponCoverage = ({ days, providers, currency, remaining, expiry, windowDays, from, to, now = Date.now() }) => {
-      const covered = new Set(providers ?? [])
-      if (covered.size === 0 || !(remaining > 0)) return null
-      const hasExpiry = typeof expiry === 'number' && Number.isFinite(expiry)
-      if (hasExpiry && expiry <= now) return null
-      let total = 0
-      let active = 0
-      for (const day of days ?? []) {
-        if (typeof day?.date !== 'string' || day.date < from || day.date > to) continue
-        const amount = dayCoveredAmount(day, covered, currency)
-        if (amount > 0) {
-          total += amount
-          active += 1
-        }
-      }
-      if (!(total > 0) || active === 0) return null
-      const dailyAverage = total / active
-      let daysLeft = Math.floor(remaining / dailyAverage)
-      let cappedByExpiry = false
-      if (hasExpiry) {
-        const toExpiry = Math.max(0, Math.floor((expiry - now) / 86400000))
-        if (daysLeft > toExpiry) {
-          daysLeft = toExpiry
-          cappedByExpiry = true
-        }
-      }
-      return { total, active, dailyAverage, daysLeft, cappedByExpiry, windowDays }
-    }
-
-    /** Short label for the summary row, e.g. "约可用 189 天". */
-    const coverageLabel = (coverage, t) => {
-      if (coverage === null || coverage === undefined) return ''
-      if (!(coverage.daysLeft > 0)) return t.couponLessThanDay
-      if (coverage.daysLeft >= 1000) return fill(t.couponYears, { n: (coverage.daysLeft / 365).toFixed(1) })
-      return fill(t.couponDays, { n: coverage.daysLeft })
-    }
-
-    /**
-     * The voucher line stays silent unless there is something to report: a balance
-     * above zero and covered usage to extrapolate the remaining days from.
-     */
-    const couponVisible = (summary, coverage) =>
+    const couponVisible = (integration, summary) =>
+      integration !== null &&
+      integration !== undefined &&
+      integration.enabled === true &&
       summary !== null &&
-      summary !== undefined &&
-      summary.remaining > 0 &&
-      coverage !== null &&
-      coverage !== undefined
+      summary !== undefined
 
-    /** Hover text: balance, face value, expiry and how the estimate was made. */
-    const couponTitle = (summary, coverage, t, lang) => {
+    /** Hover text: balance, face value, used amount and expiry. */
+    const couponTitle = (summary, t, lang) => {
       if (summary === null) return ''
       const money = (value) => money2(summary.currency, value)
       const parts = [t.couponBalance + ' ' + money(summary.remaining)]
@@ -310,17 +242,6 @@ window.__ModuleLoader__.load({
       if (summary.used !== null) parts.push(t.couponUsed + ' ' + money(summary.used))
       if (summary.expiry !== null) parts.push(t.couponExpiry + ' ' + shortDay(summary.expiry, lang))
       const lines = [parts.join(' · ')]
-      if (coverage !== null && coverage !== undefined) {
-        lines.push(
-          fill(t.couponAvg, {
-            window: coverage.windowDays,
-            days: coverage.active,
-            money: money(coverage.dailyAverage),
-            total: money(coverage.total),
-          }),
-        )
-        if (coverage.cappedByExpiry) lines.push(t.couponCapped)
-      }
       if (summary.count > 1) lines.push(fill(t.couponSheets, { n: summary.count }))
       const stamp =
         summary.at === null
@@ -606,38 +527,21 @@ window.__ModuleLoader__.load({
         return parts.join(' · ')
       }
 
-      // Coupon collaboration: dsh half decides which routes a voucher can pay
-      // for; the browser half reads the snapshot and does the arithmetic locally.
-      const couponSummaryValue = coupon.status === 'ready' ? couponSummary(coupon.data) : null
+      // Coupon: the host half only advertises which route to read, and the row
+      // stays hidden unless that payload enables the integration. Nothing here
+      // estimates how long a balance lasts.
       const couponIntegration = data?.integrations?.aliyunCoupon
-      const couponProviders = Array.isArray(couponIntegration?.providers) ? couponIntegration.providers : []
-      const windowRaw = Number(couponIntegration?.windowDays)
-      const couponWindow = Number.isFinite(windowRaw) && windowRaw > 0 ? Math.round(windowRaw) : 7
-      const couponCoverageValue =
-        couponSummaryValue === null
-          ? null
-          : couponCoverage({
-              days: data?.days ?? [],
-              providers: couponProviders,
-              currency: couponSummaryValue.currency,
-              remaining: couponSummaryValue.remaining,
-              expiry: couponSummaryValue.expiry,
-              windowDays: couponWindow,
-              from: shiftDate(today, -(couponWindow - 1)),
-              to: today,
-            })
-      const couponRemaining = couponSummaryValue !== null && couponSummaryValue.remaining > 0
-      const couponRow = !couponVisible(couponSummaryValue, couponCoverageValue)
+      const couponSummaryValue = coupon.status === 'ready' ? couponSummary(coupon.data) : null
+      const couponRow = !couponVisible(couponIntegration, couponSummaryValue)
         ? null
         : h(
             'div',
             {
               className: 'uhm-coupon',
-              title: couponTitle(couponSummaryValue, couponCoverageValue, t, lang),
+              title: couponTitle(couponSummaryValue, t, lang),
             },
             h('span', null, t.coupon + ' '),
             h('b', null, money2(couponSummaryValue.currency, couponSummaryValue.remaining)),
-            h('span', null, ' · ' + coverageLabel(couponCoverageValue, t)),
           )
       const shiftMonth = (delta) => {
         const date = new Date(Date.UTC(month.year, month.monthIndex + delta, 1))
@@ -837,18 +741,6 @@ window.__ModuleLoader__.load({
           setSelected(next)
           setCursor({ year: Number(next.slice(0, 4)), monthIndex: Number(next.slice(5, 7)) - 1 })
         }
-        // Never claim more coverage than the voucher still holds or than it has
-        // until expiry; an expired snapshot covers nothing.
-        const couponUsable =
-          couponSummaryValue !== null &&
-          couponRemaining &&
-          (couponSummaryValue.expiry === null || couponSummaryValue.expiry > Date.now())
-        const coveredCost = !couponUsable
-          ? 0
-          : Math.min(
-              dayCoveredAmount(day, couponProviders, couponSummaryValue.currency),
-              couponSummaryValue.remaining,
-            )
         body = h(
           'div',
           { className: 'uhm-detail' },
@@ -886,13 +778,7 @@ window.__ModuleLoader__.load({
                   ' · ' +
                   day.requests +
                   ' ' +
-                  t.requests +
-                  (coveredCost > 0
-                    ? ' · ' +
-                      t.couponCovered +
-                      ' ' +
-                      money2(couponSummaryValue.currency, coveredCost)
-                    : ''),
+                  t.requests,
               ),
           day === undefined ? null : h('div', { className: 'uhm-rows' }, rows),
         )
@@ -984,7 +870,7 @@ window.__ModuleLoader__.load({
     // Non-enumerable test seam: the pure voucher helpers are readable from a
     // Node test without taking part in the plugin object the slot runtime sees.
     Object.defineProperty(plugin, 'helpers', {
-      value: { money2, couponSummary, dayCoveredAmount, couponCoverage, coverageLabel, couponVisible, couponTitle },
+      value: { money2, couponSummary, couponVisible, couponTitle },
       enumerable: false,
     })
     return plugin

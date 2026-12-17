@@ -157,39 +157,109 @@ const VENDORS = [
 ]
 
 /**
- * Route-level billing profiles. A platform that resells a model can divide the
- * day differently from the model vendor, so the time-of-day rule belongs to the
- * route. `prices` holds rates published by that route's own vendor; a model that
- * is not listed there keeps its global price row and is shown as an estimate on
- * this route, because the two vendors' rates are then not known to be equal.
+ * Provider profiles: one entry per billing route family. Every entry has the same
+ * shape, so adding a vendor is a data change rather than a new code path:
+ *
+ *   id        stable key reported in `pricing.providers`
+ *   match     tests the route name from `message.source.provider`
+ *   label     vendor shown in the day detail
+ *   currency  settlement currency of the route
+ *   source    page the rates and the time window come from
+ *   updated   date the rates were collected
+ *   peak      time-of-day rule, dispatched by `kind` through `PEAK_RULES`
+ *   voucher   true when an Alibaba Cloud voucher can pay for this route
+ *   prices    optional route rates; a model missing here keeps its global row and
+ *             is labelled an estimate, because the two vendors' rates are then not
+ *             known to be equal
  */
-const PROVIDER_PROFILES = [
-  {
-    match: /^(qianwen|aliyun|bailian|dashscope)/i,
-    label: 'Alibaba',
-    currency: 'CNY',
-    source: 'https://docs.bailian.console.aliyun.com/zh/model-studio/deepseek-v4-1-flash.md',
-    /** Off-peak 22:00-08:00 Beijing time every day; weekends and holidays are not exempt. */
-    offPeak: { start: 22, end: 8 },
-    prices: [
-      {
-        match: /^deepseek-v4\.1-flash/,
-        off: { hit: 0.02, miss: 1, out: 4 },
-        peak: { hit: 0.04, miss: 2, out: 8 },
-        quality: 'official',
-      },
-    ],
+const PEAK_RULES = {
+  /** Peak inside the listed Beijing-time windows; weekends and holidays may be exempt. */
+  'vendor-windows': ({ ms, hour, beijing, rule }) => {
+    if (ms >= rule.weekendValleyFrom) {
+      const weekday = beijing.getUTCDay()
+      if (weekday === 0 || weekday === 6) return false
+    }
+    if (ms >= rule.holidayValleyFrom && rule.holidays.has(beijing.toISOString().slice(0, 10))) return false
+    for (const [start, end] of rule.windows) {
+      if (hour >= start && hour < end) return true
+    }
+    return false
   },
-]
+  /** One contiguous off-peak block per day; every other hour is peak, with no exemptions. */
+  'off-peak-window': ({ hour, rule }) => {
+    const { start, end } = rule.window
+    const offPeak = start <= end ? hour >= start && hour < end : hour >= start || hour < end
+    return !offPeak
+  },
+}
 
-const profileFor = (provider) => {
+const DEEPSEEK_PROFILE = {
+  id: 'deepseek',
+  match: /^deepseek/i,
+  label: 'DeepSeek',
+  currency: 'CNY',
+  source: PRICING_SOURCE,
+  updated: TABLE_UPDATED,
+  peak: {
+    kind: 'vendor-windows',
+    windows: [
+      [9, 12],
+      [14, 18],
+    ],
+    /** Weekends became valley time on 2026-08-23 00:00 Beijing time. */
+    weekendValleyFrom: Date.UTC(2026, 7, 22, 16, 0, 0),
+    /** Chinese public holidays became valley time on 2026-09-19 00:00 Beijing time. */
+    holidayValleyFrom: Date.UTC(2026, 8, 18, 16, 0, 0),
+    /** 2026 statutory holidays; 2027 needs next year's State Council list. */
+    holidays: new Set([
+      '2026-01-01', '2026-01-02', '2026-01-03',
+      '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
+      '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+      '2026-04-04', '2026-04-05', '2026-04-06',
+      '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
+      '2026-06-19', '2026-06-20', '2026-06-21',
+      '2026-09-25', '2026-09-26', '2026-09-27',
+      '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05',
+      '2026-10-06', '2026-10-07',
+    ]),
+  },
+}
+
+const ALIBABA_PROFILE = {
+  id: 'alibaba',
+  match: /^(qianwen|aliyun|bailian|dashscope)/i,
+  label: 'Alibaba',
+  currency: 'CNY',
+  source: 'https://docs.bailian.console.aliyun.com/zh/model-studio/deepseek-v4-1-flash.md',
+  updated: '2026-12-16',
+  voucher: true,
+  /** Off-peak 22:00-08:00 Beijing time every day; weekends and holidays are not exempt. */
+  peak: { kind: 'off-peak-window', window: { start: 22, end: 8 } },
+  prices: [
+    {
+      match: /^deepseek-v4\.1-flash/i,
+      off: { hit: 0.02, miss: 1, out: 4 },
+      peak: { hit: 0.04, miss: 2, out: 8 },
+      quality: 'official',
+    },
+  ],
+}
+
+const PROFILES = [DEEPSEEK_PROFILE, ALIBABA_PROFILE]
+
+/** Explicit route family of a route name, or undefined when it has no profile of its own. */
+const matchProfile = (provider) => {
   const name = String(provider ?? '')
-  for (const entry of PROVIDER_PROFILES) {
-    if (entry.match.test(name)) return entry
+  for (const profile of PROFILES) {
+    if (profile.match.test(name)) return profile
   }
   return undefined
 }
 
+/** Peak rule of a route: its own profile when it has one, else the vendor default. */
+const peakRuleOf = (provider) => (matchProfile(provider) ?? DEEPSEEK_PROFILE).peak
+
+/** Route rate row for one model, or undefined when the route did not publish one. */
 const profilePriceFor = (profile, model) => {
   if (profile === undefined || !Array.isArray(profile.prices)) return undefined
   const name = String(model ?? '').toLowerCase()
@@ -198,28 +268,6 @@ const profilePriceFor = (profile, model) => {
   }
   return undefined
 }
-
-/** Peak hours in Beijing time: 09:00-12:00 and 14:00-18:00, Monday to Friday. */
-const PEAK_HOURS = [
-  [9, 12],
-  [14, 18],
-]
-/** Weekends became valley time on 2026-08-23 00:00 Beijing time. */
-const WEEKEND_VALLEY_FROM = Date.UTC(2026, 7, 22, 16, 0, 0)
-/** Chinese public holidays became valley time on 2026-09-19 00:00 Beijing time. */
-const HOLIDAY_VALLEY_FROM = Date.UTC(2026, 8, 18, 16, 0, 0)
-/** 2026 statutory holidays (dates only); 2027 needs next year's State Council list. */
-const HOLIDAYS = new Set([
-  '2026-01-01', '2026-01-02', '2026-01-03',
-  '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
-  '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
-  '2026-04-04', '2026-04-05', '2026-04-06',
-  '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
-  '2026-06-19', '2026-06-20', '2026-06-21',
-  '2026-09-25', '2026-09-26', '2026-09-27',
-  '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05',
-  '2026-10-06', '2026-10-07',
-])
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: TIME_ZONE,
@@ -235,25 +283,12 @@ const num = (value) => {
 
 const dayKey = (ms) => dayFormat.format(new Date(ms))
 
-const peakAt = (ms, profile) => {
+/** One time-of-day evaluation, shared by the fold and by `pricing.providers`. */
+const peakAt = (ms, rule) => {
+  const evaluate = rule === undefined ? undefined : PEAK_RULES[rule.kind]
+  if (evaluate === undefined) return false
   const beijing = new Date(ms + 8 * 3600 * 1000)
-  const hour = beijing.getUTCHours()
-  if (profile?.offPeak !== undefined) {
-    // A platform's own rule wins over the vendor rule: Bailian bills 22:00-08:00
-    // as off-peak every day and does not exempt weekends or public holidays.
-    const { start, end } = profile.offPeak
-    const offPeak = start <= end ? hour >= start && hour < end : hour >= start || hour < end
-    return !offPeak
-  }
-  if (ms >= WEEKEND_VALLEY_FROM) {
-    const weekday = beijing.getUTCDay()
-    if (weekday === 0 || weekday === 6) return false
-  }
-  if (ms >= HOLIDAY_VALLEY_FROM && HOLIDAYS.has(beijing.toISOString().slice(0, 10))) return false
-  for (const [start, end] of PEAK_HOURS) {
-    if (hour >= start && hour < end) return true
-  }
-  return false
+  return evaluate({ ms, hour: beijing.getUTCHours(), beijing, rule })
 }
 
 const matchVendor = (model) => {
@@ -348,7 +383,7 @@ const userPriceFor = (cfg, provider, model) => {
  * means tokens only for that route, so no amount is invented.
  */
 const resolveMoney = (cfg, provider, model, date) => {
-  const profile = profileFor(provider)
+  const profile = matchProfile(provider)
   const vendor = profile !== undefined ? profile.label : matchVendor(model).vendor
   const providerCfg = cfg.providers?.[provider]
   const planKind =
@@ -564,7 +599,7 @@ const foldRecord = (days, time, hit, miss, write, out, model, provider) => {
     entry = { model, provider, off: emptyTier(), peak: emptyTier() }
     day.models.set(key, entry)
   }
-  addTier(peakAt(time, profileFor(provider)) ? entry.peak : entry.off, hit, miss, write, out)
+  addTier(peakAt(time, peakRuleOf(provider)) ? entry.peak : entry.off, hit, miss, write, out)
 }
 
 const serializeDays = (days) => {
@@ -641,12 +676,6 @@ const normalizeCoupon = (raw) => {
   // Same-origin absolute path only. A protocol-relative `//host` or a backslash
   // would resolve to another origin in the browser and contradict the privacy note.
   const route = /^\/(?!\/)/.test(requested) && !requested.includes('\\') ? requested : COUPON_ROUTE
-  const dayValue = value.windowDays
-  const days =
-    typeof dayValue === 'number' || (typeof dayValue === 'string' && dayValue.trim() !== '')
-      ? Number(dayValue)
-      : Number.NaN
-  const windowDays = Number.isFinite(days) ? Math.min(90, Math.max(1, Math.round(days))) : 7
   const providers = Array.isArray(value.providers)
     ? [
         ...new Set(
@@ -657,7 +686,8 @@ const normalizeCoupon = (raw) => {
         ),
       ]
     : null
-  return { enabled: value.enabled !== false, route, windowDays, providers }
+  // Off by default: the integration ships as an interface, not as a visible row.
+  return { enabled: value.enabled === true, route, providers }
 }
 
 const buildPayload = async (dshHome, cfg) => {
@@ -779,7 +809,7 @@ const buildPayload = async (dshHome, cfg) => {
       }
       // An archive folded before route profiles carries the old global split; on a
       // route that now has its own window the amount is shown as an estimate.
-      const legacySplit = entry.legacy === true && profileFor(entry.provider) !== undefined
+      const legacySplit = entry.legacy === true && matchProfile(entry.provider) !== undefined
       models.push({
         model: entry.model,
         provider: entry.provider,
@@ -826,7 +856,7 @@ const buildPayload = async (dshHome, cfg) => {
   const routed = new Set()
   for (const day of result) {
     for (const model of day.models) {
-      if (profileFor(model.provider) !== undefined) routed.add(model.provider)
+      if (matchProfile(model.provider)?.voucher === true) routed.add(model.provider)
     }
   }
   const couponProviders = coupon.providers ?? [...routed].sort()
@@ -843,21 +873,25 @@ const buildPayload = async (dshHome, cfg) => {
       aliyunCoupon: {
         enabled: coupon.enabled,
         route: coupon.route,
-        windowDays: coupon.windowDays,
         providers: couponProviders,
       },
     },
     pricing: {
       source: PRICING_SOURCE,
       tableUpdated: TABLE_UPDATED,
-      // Rates and time-of-day windows that belong to a route rather than to the model vendor.
-      routes: PROVIDER_PROFILES.map((profile) => ({
+      // One entry per route family, all with the same shape.
+      providers: PROFILES.map((profile) => ({
+        id: profile.id,
         match: String(profile.match),
         label: profile.label,
         currency: profile.currency,
         source: profile.source,
-        offPeak: profile.offPeak ?? null,
-        updated: '2026-12-16',
+        updated: profile.updated,
+        peak:
+          profile.peak.kind === 'off-peak-window'
+            ? { kind: profile.peak.kind, window: profile.peak.window }
+            : { kind: profile.peak.kind, windows: profile.peak.windows },
+        prices: (profile.prices ?? []).map((entry) => String(entry.match)),
       })),
       peakRule:
         'DeepSeek routes: Beijing time Mon-Fri 09:00-12:00 and 14:00-18:00 are peak; weekends and CN public holidays are off-peak; peak is 2x off-peak. Alibaba routes (qianwen, aliyun, bailian, dashscope): 22:00-08:00 Beijing time is off-peak, every other hour is peak; weekends and holidays are not exempt.',

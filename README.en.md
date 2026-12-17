@@ -38,7 +38,7 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 **Per-day detail.** Total tokens, per-currency amounts, call count, and per-model tokens, amount and pricing state; `‹ date ›` steps by day and follows the month.
 
-**Voucher information appears only when there is something to show.** With `dsh-aliyun-coupon` enabled in the same sidebar and recent usage on a covered route, one line below the summary reports the voucher balance and the days it would last, and the day detail marks the amount it could cover. With nothing to report the line is absent and the plugin's own state is not echoed. See "Working with dsh-aliyun-coupon" below.
+**The voucher integration is an interface only and is off by default.** The code keeps the path to the sibling `dsh-aliyun-coupon` snapshot (the `integrations.aliyunCoupon` payload, the `coupon.*` config and its read-only route) but renders nothing unless `coupon.enabled: true`; even then it shows a single balance line and no remaining-days estimate. See "Voucher interface (off by default)" below.
 
 **No external network access.** It reads local logs, writes two cache files, and calls one same-origin local route when the voucher integration is on. API keys are not present in session logs and are not read by the plugin.
 
@@ -92,29 +92,23 @@ Add to `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (restart DSH after changi
       'claude-*': { currency: USD, hit: 0.3, miss: 3, out: 15 }
       'my-vendor-model': { currency: CNY, hit: 0.1, miss: 1, out: 2, provider: my-relay }
     coupon:
-      enabled: true            # false disables the voucher integration
+      enabled: false           # off by default; set true to show the balance line
       route: /api/dsh-aliyun-coupon/overview
-      windowDays: 7            # averaging window for the daily pace, 1-90
       providers: [qianwen]     # routes a voucher may cover; defaults to the Alibaba routes
 ```
 
 `prices` keys accept `prefix*`, `*suffix`, `*contains*` and exact names; values are cache-hit / cache-miss / output prices per 1M tokens. An optional `provider` limits an entry to one route. `providers` keys are the route names found in session logs (`deepseek-official`, `deepseek-account`, or custom pi-ai routes).
 
-## Working with dsh-aliyun-coupon
+## Voucher interface (off by default)
 
-[dsh-aliyun-coupon](https://github.com/fvvef121-cell/dsh-aliyun-coupon) queries Alibaba Cloud coupon balances with a read-only RAM AccessKey and renders a balance card in the same sidebar footer. The heatmap **never contacts Alibaba and never reads its AccessKey**: the browser fetches the sibling plugin's cached snapshot from its same-origin read-only route `GET /api/dsh-aliyun-coupon/overview`, which accepts loopback requests only and rejects forwarded requests.
+`dsh-aliyun-coupon` queries Alibaba Cloud coupon balances with a read-only RAM AccessKey and renders a balance card in the same sidebar footer. The heatmap keeps a read-only path to it but **renders nothing by default**, and never contacts Alibaba or reads its AccessKey:
 
-On success the panel adds a row below the summary:
+- the host half reports `integrations.aliyunCoupon = { enabled, route, providers }` in the `/api/usage-heatmap` payload, with `enabled` defaulting to `false`;
+- the browser requests the sibling read-only route `GET /api/dsh-aliyun-coupon/overview` once per poll, only when `enabled === true`;
+- when enabled it shows one balance line — `代金券 ¥294.49` — and the tooltip lists balance, face value, used amount and expiry. It does **not** estimate remaining days: the old "about N days left" figure sat next to an expiry date such as 2027-12-07 and read as a contradiction, so it is gone;
+- the day detail no longer marks a covered amount.
 
-```
-代金券 ¥297.60 · 约可用 116 天
-```
-
-The line appears only when it has content: a balance above zero, an expiry in the future, and covered-route usage inside the last `windowDays` days. Hovering shows the balance, face value, used amount, expiry date and how the estimate was derived. The remaining days use the average spend of days with covered usage in that window, counted in whole days and capped by the expiry date. In the day detail, a day with covered spend appends `代金券可抵扣 ¥x.xx`, the smallest of that day's covered-route estimate, the current balance and the days left before expiry.
-
-Alibaba routes (`qianwen`, `aliyun`, `bailian`, `dashscope`) count as covered by default, matching the pricing profile; override with `coupon.providers`. The line is a reference only — the actual deduction is on the Alibaba Cloud bill. It is absent when there is nothing to report: plugin missing, no AccessKey, zero balance, expired coupon, no covered usage in the window, or its loopback-only route unreachable through a reverse proxy. The rest of the panel is unaffected.
-
-To turn the integration off, configure `coupon: { enabled: false }`.
+Enable it with `coupon: { enabled: true }` (optionally `route`, `providers`). Removing the block returns to the silent default.
 
 ## Cost model
 
@@ -191,7 +185,7 @@ Uninstall: remove the entry from the Plugins page, then delete the two files abo
 ## Limitations
 
 - Only calls present in DSH session logs are counted.
-- The voucher line depends on `dsh-aliyun-coupon` being installed, enabled and configured with its own AccessKey, and on its loopback-only route. That plugin refreshes every 10 minutes and the heatmap only reads its current cache; the line is omitted whenever it has nothing to report.
+- The voucher interface is off by default (`coupon.enabled` defaults to `false`) and shows only a balance when enabled, with no remaining-days estimate. It depends on `dsh-aliyun-coupon` being installed, enabled and configured with its own AccessKey, and on that loopback-only route.
 
 ## Development
 
