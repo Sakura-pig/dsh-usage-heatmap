@@ -38,9 +38,7 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 **Per-day detail.** Total tokens, per-currency amounts, call count, and per-model tokens, amount and pricing state; `‹ date ›` steps by day and follows the month.
 
-**The voucher integration is an interface only and is off by default.** The code keeps the path to the sibling `dsh-aliyun-coupon` snapshot (the `integrations.aliyunCoupon` payload, the `coupon.*` config and its read-only route) but renders nothing unless `coupon.enabled: true`; even then it shows a single balance line and no remaining-days estimate. See "Voucher interface (off by default)" below.
-
-**No external network access.** It reads local logs, writes two cache files, and calls one same-origin local route when the voucher integration is on. API keys are not present in session logs and are not read by the plugin.
+**No external network access.** It reads local logs, writes two cache files, and calls one same-origin local route. API keys are not present in session logs and are not read by the plugin.
 
 ## Install
 
@@ -66,7 +64,8 @@ If the card does not appear, first check that the plugin entry is enabled and sh
 
 ## Usage
 
-- **Expand / collapse**: click the "Usage heatmap" title. Collapsed shows the title, the current week, the legend, and today / last 7 days / last 30 days.
+- **Expand / collapse**: click the "Usage heatmap" title. Collapsed shows the title, the current week, the legend, and one Today … summary line (hover it for last 7 days / last 30 days).
+- **Summary row**: below the calendar it shows only `Today <tokens> · <amount>`; hovering that row reveals today / last 7 days / last 30 days in tokens and money.
 - **Switch month**: `‹ 2026-11 ›`; click the month label to return to the current month.
 - **Day detail**: click a day cell. `‹ Back` returns to the calendar; `‹ date ›` steps by day.
 - **Palette**: the swatch on the right cycles four data palettes; the choice is stored in localStorage.
@@ -91,24 +90,9 @@ Add to `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (restart DSH after changi
       'gpt-5*': { currency: USD, hit: 1.25, miss: 2.5, out: 10 }
       'claude-*': { currency: USD, hit: 0.3, miss: 3, out: 15 }
       'my-vendor-model': { currency: CNY, hit: 0.1, miss: 1, out: 2, provider: my-relay }
-    coupon:
-      enabled: false           # off by default; set true to show the balance line
-      route: /api/dsh-aliyun-coupon/overview
-      providers: [qianwen]     # routes a voucher may cover; defaults to the Alibaba routes
 ```
 
 `prices` keys accept `prefix*`, `*suffix`, `*contains*` and exact names; values are cache-hit / cache-miss / output prices per 1M tokens. An optional `provider` limits an entry to one route. `providers` keys are the route names found in session logs (`deepseek-official`, `deepseek-account`, or custom pi-ai routes).
-
-## Voucher interface (off by default)
-
-`dsh-aliyun-coupon` queries Alibaba Cloud coupon balances with a read-only RAM AccessKey and renders a balance card in the same sidebar footer. The heatmap keeps a read-only path to it but **renders nothing by default**, and never contacts Alibaba or reads its AccessKey:
-
-- the host half reports `integrations.aliyunCoupon = { enabled, route, providers }` in the `/api/usage-heatmap` payload, with `enabled` defaulting to `false`;
-- the browser requests the sibling read-only route `GET /api/dsh-aliyun-coupon/overview` once per poll, only when `enabled === true`;
-- when enabled it shows one balance line — `代金券 ¥294.49` — and the tooltip lists balance, face value, used amount and expiry. It does **not** estimate remaining days: the old "about N days left" figure sat next to an expiry date such as 2027-12-07 and read as a contradiction, so it is gone;
-- the day detail no longer marks a covered amount.
-
-Enable it with `coupon: { enabled: true }` (optionally `route`, `providers`). Removing the block returns to the silent default.
 
 ## Cost model
 
@@ -178,14 +162,13 @@ $DSH_HOME/storages/dsh-usage-heatmap/ledger.json    # per-log parse cache
 $DSH_HOME/storages/dsh-usage-heatmap/history.json   # daily totals
 ```
 
-The browser only calls same-origin local routes: `GET /api/usage-heatmap`, plus `GET /api/dsh-aliyun-coupon/overview` (served by `dsh-aliyun-coupon`, optional) when the voucher integration is on. Neither reaches an external address. The plugin does not read or display API keys; the voucher's AccessKey stays inside the sibling plugin's dsh process.
+The browser only calls the same-origin local route `GET /api/usage-heatmap` and makes no external requests. The plugin does not read or display API keys.
 
 Uninstall: remove the entry from the Plugins page, then delete the two files above. Keeping them is harmless and the history is reused after reinstalling.
 
 ## Limitations
 
 - Only calls present in DSH session logs are counted.
-- The voucher interface is off by default (`coupon.enabled` defaults to `false`) and shows only a balance when enabled, with no remaining-days estimate. It depends on `dsh-aliyun-coupon` being installed, enabled and configured with its own AccessKey, and on that loopback-only route.
 
 ## Development
 

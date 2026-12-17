@@ -14,8 +14,7 @@
  *   panel never invents an amount for them.
  * - Peak and off-peak hours follow the route profile: a reseller such as Alibaba
  *   Bailian cuts the day differently from DeepSeek.
- * - Nothing leaves the machine: this half makes no network request, and the
- *   optional coupon row reads a sibling plugin's same-origin route.
+ * - Nothing leaves the machine: this half makes no network request.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -167,7 +166,6 @@ const VENDORS = [
  *   source    page the rates and the time window come from
  *   updated   date the rates were collected
  *   peak      time-of-day rule, dispatched by `kind` through `PEAK_RULES`
- *   voucher   true when an Alibaba Cloud voucher can pay for this route
  *   prices    optional route rates; a model missing here keeps its global row and
  *             is labelled an estimate, because the two vendors' rates are then not
  *             known to be equal
@@ -232,7 +230,6 @@ const ALIBABA_PROFILE = {
   currency: 'CNY',
   source: 'https://docs.bailian.console.aliyun.com/zh/model-studio/deepseek-v4-1-flash.md',
   updated: '2026-12-16',
-  voucher: true,
   /** Off-peak 22:00-08:00 Beijing time every day; weekends and holidays are not exempt. */
   peak: { kind: 'off-peak-window', window: { start: 22, end: 8 } },
   prices: [
@@ -661,35 +658,6 @@ const roundMoney = (value) => Math.round(value * 1e6) / 1e6
 /** Cost of one usage tier at one rate, in the rate's currency. */
 const tierCost = (tier, rate) =>
   (tier[0] * rate.hit + tier[1] * rate.miss + tier[2] * (rate.write ?? rate.miss) + tier[3] * rate.out) / 1e6
-
-/** Route of the sibling `dsh-aliyun-coupon` plugin, read from the same origin. */
-const COUPON_ROUTE = '/api/dsh-aliyun-coupon/overview'
-
-/**
- * Normalise the optional `coupon` config block. The heatmap never talks to
- * Alibaba itself: the browser asks the sibling plugin for its cached snapshot
- * and hides the row when that plugin is absent or unconfigured.
- */
-const normalizeCoupon = (raw) => {
-  const value = raw !== null && typeof raw === 'object' ? raw : {}
-  const requested = typeof value.route === 'string' ? value.route.trim() : ''
-  // Same-origin absolute path only. A protocol-relative `//host` or a backslash
-  // would resolve to another origin in the browser and contradict the privacy note.
-  const route = /^\/(?!\/)/.test(requested) && !requested.includes('\\') ? requested : COUPON_ROUTE
-  const providers = Array.isArray(value.providers)
-    ? [
-        ...new Set(
-          value.providers
-            .filter((item) => typeof item === 'string')
-            .map((item) => item.trim())
-            .filter((item) => item !== ''),
-        ),
-      ]
-    : null
-  // Off by default: the integration ships as an interface, not as a visible row.
-  return { enabled: value.enabled === true, route, providers }
-}
-
 const buildPayload = async (dshHome, cfg) => {
   const root = join(dshHome, 'sessions')
   const files = discoverSessionFiles(root)
@@ -849,18 +817,6 @@ const buildPayload = async (dshHome, cfg) => {
   const roundedTotalCosts = {}
   for (const [currency, amount] of Object.entries(totalCosts)) roundedTotalCosts[currency] = roundMoney(amount)
 
-  // Coupon collaboration: routes handled by a platform profile (currently
-  // Alibaba) are the ones an Aliyun voucher can pay for. `providers` in config
-  // overrides that auto-detected list.
-  const coupon = normalizeCoupon(cfg.coupon)
-  const routed = new Set()
-  for (const day of result) {
-    for (const model of day.models) {
-      if (matchProfile(model.provider)?.voucher === true) routed.add(model.provider)
-    }
-  }
-  const couponProviders = coupon.providers ?? [...routed].sort()
-
   return {
     ok: true,
     timezone: TIME_ZONE,
@@ -869,13 +825,6 @@ const buildPayload = async (dshHome, cfg) => {
     range: { first: result[0]?.date ?? null, last: result.at(-1)?.date ?? null },
     plans,
     totals: { tokens: totalTokens, requests: totalRequests, costs: roundedTotalCosts, tokenOnlyTokens: totalTokenOnly },
-    integrations: {
-      aliyunCoupon: {
-        enabled: coupon.enabled,
-        route: coupon.route,
-        providers: couponProviders,
-      },
-    },
     pricing: {
       source: PRICING_SOURCE,
       tableUpdated: TABLE_UPDATED,

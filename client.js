@@ -53,13 +53,6 @@ window.__ModuleLoader__.load({
         other: '其他模型',
         collapse: '收起热力图',
         expand: '展开热力图',
-        coupon: '代金券',
-        couponBalance: '余额',
-        couponFace: '面值',
-        couponUsed: '已用',
-        couponExpiry: '到期',
-        couponSheets: '共 {n} 张券',
-        couponEstimate: '估算',
       },
       en: {
         title: 'Usage heatmap',
@@ -93,13 +86,6 @@ window.__ModuleLoader__.load({
         other: 'Other models',
         collapse: 'Collapse heatmap',
         expand: 'Expand heatmap',
-        coupon: 'Voucher',
-        couponBalance: 'Balance',
-        couponFace: 'Face value',
-        couponUsed: 'Used',
-        couponExpiry: 'Expires',
-        couponSheets: '{n} coupons',
-        couponEstimate: 'estimate',
       },
     }
 
@@ -163,99 +149,6 @@ window.__ModuleLoader__.load({
       return String(Math.round(n))
     }
 
-    /** Fill `{name}` placeholders in a string template. */
-    const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? ''))
-
-    /** Two-decimal wallet amount (a voucher balance is read at face precision). */
-    const money2 = (currency, value) => {
-      const n = Number(value)
-      if (!Number.isFinite(n) || n < 0) return ''
-      return (CURRENCY_SYMBOL[currency] ?? (currency ?? '') + ' ') + n.toFixed(2)
-    }
-
-    const shortDay = (ms, lang) => {
-      try {
-        return new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-CA', {
-          timeZone: 'Asia/Shanghai',
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-        }).format(new Date(ms))
-      } catch {
-        return new Date(ms).toISOString().slice(0, 10)
-      }
-    }
-
-    /** A finite number, or NaN for null, undefined, empty strings and booleans. */
-    const numeric = (value) => {
-      if (typeof value === 'number') return value
-      if (typeof value === 'string' && value.trim() !== '') return Number(value)
-      return Number.NaN
-    }
-
-    /**
-     * Read the sibling `dsh-aliyun-coupon` snapshot. Answers null unless the route
-     * returned a usable coupon object, so a missing, unconfigured or malformed
-     * plugin payload shows nothing.
-     */
-    const couponSummary = (payload) => {
-      const coupon = payload?.coupon
-      if (coupon === null || coupon === undefined || typeof coupon !== 'object') return null
-      const currency = typeof coupon.currency === 'string' && coupon.currency !== '' ? coupon.currency : 'CNY'
-      const remaining = numeric(coupon.remaining)
-      if (!Number.isFinite(remaining)) return null
-      const nominal = numeric(coupon.nominal)
-      const used = numeric(coupon.used)
-      const expiry = Date.parse(String(coupon.expiry ?? ''))
-      const count = numeric(coupon.count)
-      const at = numeric(payload?.at)
-      return {
-        currency,
-        remaining: Math.max(0, remaining),
-        nominal: Number.isFinite(nominal) && nominal > 0 ? nominal : null,
-        used: Number.isFinite(used) && used >= 0 ? used : null,
-        count: Number.isFinite(count) && count > 0 ? Math.round(count) : 0,
-        expiry: Number.isFinite(expiry) ? expiry : null,
-        at: Number.isFinite(at) && at > 0 ? at : null,
-        error: typeof payload?.error === 'string' ? payload.error : '',
-      }
-    }
-
-    /**
-     * The voucher line is an interface, not a feature: it renders only when the host
-     * payload enables the integration, and nothing here estimates how long a
-     * balance lasts.
-     */
-    const couponVisible = (integration, summary) =>
-      integration !== null &&
-      integration !== undefined &&
-      integration.enabled === true &&
-      summary !== null &&
-      summary !== undefined
-
-    /** Hover text: balance, face value, used amount and expiry. */
-    const couponTitle = (summary, t, lang) => {
-      if (summary === null) return ''
-      const money = (value) => money2(summary.currency, value)
-      const parts = [t.couponBalance + ' ' + money(summary.remaining)]
-      if (summary.nominal !== null) parts.push(t.couponFace + ' ' + money(summary.nominal))
-      if (summary.used !== null) parts.push(t.couponUsed + ' ' + money(summary.used))
-      if (summary.expiry !== null) parts.push(t.couponExpiry + ' ' + shortDay(summary.expiry, lang))
-      const lines = [parts.join(' · ')]
-      if (summary.count > 1) lines.push(fill(t.couponSheets, { n: summary.count }))
-      const stamp =
-        summary.at === null
-          ? ''
-          : ' · ' +
-            t.updated +
-            ' ' +
-            new Date(summary.at).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', {
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-      lines.push(t.couponEstimate + stamp)
-      return lines.join('\n')
-    }
 
     const todayKey = () => {
       try {
@@ -307,10 +200,8 @@ window.__ModuleLoader__.load({
       .uhm-week { margin-top: 2px; }
       .uhm-week-cell { max-width: 26px; }
       .uhm-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
-      .uhm-sum { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .uhm-sum { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
       .uhm-sum b { color: var(--dsw-alias-label-primary); font-weight: 600; }
-      .uhm-coupon { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
-      .uhm-coupon b { color: var(--dsw-alias-label-primary); font-weight: 600; }
       .uhm-detail { display: flex; flex-direction: column; gap: 4px; }
       .uhm-dhead { display: flex; align-items: center; gap: 6px; }
       .uhm-back { padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-primary); font-size: 11.5px; cursor: pointer; font-family: inherit; }
@@ -370,7 +261,6 @@ window.__ModuleLoader__.load({
         return Number.isFinite(stored) && stored >= 0 && stored < PALETTES.length ? stored : 0
       })
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
-      const [coupon, setCoupon] = useState({ status: 'off', data: null })
       const [selected, setSelected] = useState(null)
       const [fromCollapsed, setFromCollapsed] = useState(false)
       const [cursor, setCursor] = useState(null)
@@ -383,32 +273,6 @@ window.__ModuleLoader__.load({
         return typeof unsubscribe === 'function' ? unsubscribe : undefined
       }, [locale])
 
-      /**
-       * Ask the sibling `dsh-aliyun-coupon` plugin for its cached snapshot. It is a
-       * same-origin GET on the local host; any failure leaves the row hidden rather
-       * than reporting an error for a plugin the user may not have installed.
-       */
-      const loadCoupon = useCallback(async (data, ticket) => {
-        const integration = data?.integrations?.aliyunCoupon
-        if (
-          integration === undefined ||
-          integration === null ||
-          integration.enabled !== true ||
-          typeof integration.route !== 'string'
-        ) {
-          if (ticket === loadTicket.current) setCoupon({ status: 'off', data: null })
-          return
-        }
-        try {
-          const response = await fetch(integration.route, { headers: { accept: 'application/json' } })
-          if (!response.ok) throw new Error('HTTP ' + response.status)
-          const payload = await response.json()
-          if (ticket !== loadTicket.current) return
-          setCoupon({ status: 'ready', data: payload })
-        } catch {
-          if (ticket === loadTicket.current) setCoupon({ status: 'off', data: null })
-        }
-      }, [])
 
       const load = useCallback(async () => {
         const ticket = (loadTicket.current += 1)
@@ -419,7 +283,6 @@ window.__ModuleLoader__.load({
           if (!data || data.ok !== true) throw new Error(data?.error ?? 'invalid payload')
           if (ticket !== loadTicket.current) return
           setState({ status: 'ready', data, error: null })
-          await loadCoupon(data, ticket)
         } catch (error) {
           // A slow earlier poll must not overwrite a newer successful one.
           if (ticket !== loadTicket.current) return
@@ -429,7 +292,7 @@ window.__ModuleLoader__.load({
             error: error instanceof Error ? error.message : String(error),
           }))
         }
-      }, [loadCoupon])
+      }, [])
 
       useEffect(() => {
         if (wide === false) return undefined
@@ -527,22 +390,6 @@ window.__ModuleLoader__.load({
         return parts.join(' · ')
       }
 
-      // Coupon: the host half only advertises which route to read, and the row
-      // stays hidden unless that payload enables the integration. Nothing here
-      // estimates how long a balance lasts.
-      const couponIntegration = data?.integrations?.aliyunCoupon
-      const couponSummaryValue = coupon.status === 'ready' ? couponSummary(coupon.data) : null
-      const couponRow = !couponVisible(couponIntegration, couponSummaryValue)
-        ? null
-        : h(
-            'div',
-            {
-              className: 'uhm-coupon',
-              title: couponTitle(couponSummaryValue, t, lang),
-            },
-            h('span', null, t.coupon + ' '),
-            h('b', null, money2(couponSummaryValue.currency, couponSummaryValue.remaining)),
-          )
       const shiftMonth = (delta) => {
         const date = new Date(Date.UTC(month.year, month.monthIndex + delta, 1))
         setCursor({ year: date.getUTCFullYear(), monthIndex: date.getUTCMonth() })
@@ -594,12 +441,17 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      // One outer line, matching the compact sidebar row; the rolling windows
+      // live in the hover text so the card keeps a single line of numbers.
+      const summaryDetail = [
+        t.today + ' ' + rangeLabel(sumSince(today)),
+        t.week + ' ' + rangeLabel(sumSince(shiftDate(today, -6))),
+        t.month + ' ' + rangeLabel(sumSince(shiftDate(today, -29))),
+      ].join('\n')
       const summary = h(
         'div',
-        { className: 'uhm-sum' },
+        { className: 'uhm-sum', title: summaryDetail },
         h('span', null, t.today + ' ', h('b', null, rangeLabel(sumSince(today)))),
-        h('span', null, t.week + ' ', h('b', null, rangeLabel(sumSince(shiftDate(today, -6))))),
-        h('span', null, t.month + ' ', h('b', null, rangeLabel(sumSince(shiftDate(today, -29))))),
       )
 
       if (collapsed) {
@@ -657,7 +509,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'uhm-grid uhm-week' }, strip),
           legend,
           summary,
-          couponRow,
         )
       }
 
@@ -852,7 +703,7 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, selected === null ? toolbar : null, body, summary, couponRow, foot)
+      return h('div', { 'data-dsh-uhm': '' }, h(Style), header, selected === null ? toolbar : null, body, summary, foot)
     }
 
     const plugin = {
@@ -867,12 +718,6 @@ window.__ModuleLoader__.load({
         )
       },
     }
-    // Non-enumerable test seam: the pure voucher helpers are readable from a
-    // Node test without taking part in the plugin object the slot runtime sees.
-    Object.defineProperty(plugin, 'helpers', {
-      value: { money2, couponSummary, couponVisible, couponTitle },
-      enumerable: false,
-    })
     return plugin
   },
 })

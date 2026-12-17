@@ -2,10 +2,11 @@
 
 ## 0.3.1 — 2026-12-17
 
-- 回滚代金券行：接口保留（`integrations.aliyunCoupon` 载荷、`coupon.*` 配置、只读路由与浏览器侧读取函数），默认 `coupon.enabled: false`，不再渲染任何内容；即使打开也只显示余额，到期日直接来自券本身（如 2027/12/07）。移除按近期日均消耗外推的「约可用 N 天」，单日明细也不再标注「代金券可抵扣」。
-- 统一各提供方接口：`PROVIDER_PROFILES` 改为单一形状的 `PROFILES`（`id` / `match` / `label` / `currency` / `source` / `updated` / `peak` / `voucher` / `prices`），峰谷规则按 `peak.kind` 交给 `PEAK_RULES`（`vendor-windows`、`off-peak-window`）。DeepSeek 与阿里云现在同构，新增厂商只需加一条数据。
+- 移除代金券相关代码：不再读取 `host-aliyun-coupon` 的快照，载荷里去掉 `integrations`，客户端删掉余额行、余额/可用天数的解析与展示、`coupon.*` 配置。插件只记录金额与 token，不再涉及上层的券/余额。
+- 汇总行改为单行：月历下方只显示 `今日 <token> · <金额>`，近 7 天 / 近 30 天收进该行的悬停提示；收起态同样只显示这一行。
+- 统一各提供方接口：`PROVIDER_PROFILES` 改为单一形状的 `PROFILES`（`id` / `match` / `label` / `currency` / `source` / `updated` / `peak` / `voucher` / `prices`），峰谷规则按 `peak.kind` 交给 `PEAK_RULES`（`vendor-windows`、`off-peak-window`）；DeepSeek 与阿里云同构，新增厂商只需加一条数据。
 - `pricing.providers` 逐条给出同一套字段（原先的 `pricing.routes` 只覆盖阿里云）。
-- 测试同步为 32 项：新增「默认关闭」与「provider 档案同构」用例，删除可用天数相关断言。
+- 测试 28 项：移除代金券相关用例，保留并新增「provider 档案同构」。
 
 ## 0.3.0 — 2026-12-16
 

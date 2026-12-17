@@ -38,8 +38,6 @@ DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算�
 
 **单日明细。** 展示当日总量、各币种金额、调用次数，以及分模型的 token、金额与计价状态；`‹ 日期 ›` 按天前后切换，跨月时月份同步。
 
-**代金券只是接口，默认不显示。** 代码保留了读取同机 `dsh-aliyun-coupon` 缓存快照的通路（`integrations.aliyunCoupon` 载荷、`coupon.*` 配置与只读路由），默认不渲染任何内容；在配置里打开 `coupon.enabled: true` 后，只在汇总下方显示一行余额，不估算可用天数。见下文「代金券接口（默认关闭）」。
-
 **不访问外部网络。** 仅读取本机日志、写入两个缓存文件，并在启用协同时请求本机同源路由。API key 不在会话日志中，插件不读取密钥。
 
 ## 安装
@@ -66,7 +64,8 @@ dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
 
 ## 使用
 
-- **展开 / 收起**：点击「用量热力图」标题。收起后显示标题、当周 7 天、图例与今日 / 近 7 天 / 近 30 天汇总。
+- **展开 / 收起**：点击「用量热力图」标题。收起后显示标题、当周 7 天、图例与一行 今日 … 汇总（悬停可看近 7 天 / 近 30 天）。
+- **汇总行**：月历下方只显示 `今日 <token> · <金额>`；把鼠标停在这一行上，可以看到今日 / 近 7 天 / 近 30 天的 token 与金额。
 - **切换月份**：`‹ 2026年11月 ›`；点击月份标题回到当前月。
 - **查看单日**：点击日期格。明细中 `‹ 返回` 回到月历，`‹ 日期 ›` 按天切换。
 - **切换配色**：标题右侧的色块，循环 4 套数据色，选择保存在 localStorage。
@@ -91,24 +90,9 @@ dsh plugin --profile desktop add "D:\path\to\dsh-usage-heatmap"
       'gpt-5*': { currency: USD, hit: 1.25, miss: 2.5, out: 10 }
       'claude-*': { currency: USD, hit: 0.3, miss: 3, out: 15 }
       'my-vendor-model': { currency: CNY, hit: 0.1, miss: 1, out: 2, provider: my-relay }
-    coupon:
-      enabled: false           # 默认关闭；改为 true 才显示余额行
-      route: /api/dsh-aliyun-coupon/overview
-      providers: [qianwen]     # 可由代金券抵扣的路由；缺省自动取阿里云路由
 ```
 
 `prices` 的键支持 `前缀*`、`*后缀`、`*包含*` 与精确匹配，值是该模型每百万 token 的 命中 / 未命中 / 输出 价格；`provider` 可选，用于只对某个来源生效。`providers` 的键是日志里的 provider 路由名（如 `deepseek-official`、`deepseek-account`，或 pi-ai 中自定义的路由名）。
-
-## 代金券接口（默认关闭）
-
-`dsh-aliyun-coupon` 用只读 RAM AccessKey 查询阿里云卡券余额，并在同一侧栏页脚渲染余额卡片。热力图保留了读取它的通路，但**默认不显示任何内容**，也不访问阿里云、不读取对方的 AccessKey：
-
-- 宿主侧在 `/api/usage-heatmap` 的载荷里给出 `integrations.aliyunCoupon = { enabled, route, providers }`，`enabled` 默认 `false`；
-- 浏览器只在 `enabled === true` 时才向该插件的同源只读路由 `GET /api/dsh-aliyun-coupon/overview` 取一次缓存快照；
-- 打开后仅在汇总下方显示一行余额：`代金券 ¥294.49`，悬停显示余额、面值、已用、到期日与更新时间。**不估算可用天数**——旧版本按近期日均消耗外推的「约可用 N 天」与到期日（如 2027/12/07）并列时容易被误读，已随本次回滚移除；
-- 单日明细不再标注「代金券可抵扣」。
-
-打开方式：`coupon: { enabled: true }`（可选 `route`、`providers`）。关闭即回到不显示。
 
 ## 金额口径
 
@@ -178,7 +162,7 @@ $DSH_HOME/storages/dsh-usage-heatmap/ledger.json    # 每个日志文件的解�
 $DSH_HOME/storages/dsh-usage-heatmap/history.json   # 按天的历史汇总
 ```
 
-浏览器端仅请求本机同源接口：`GET /api/usage-heatmap`；打开代金券接口后（`coupon.enabled: true`）再加一个它的只读路由（由 `host-aliyun-coupon` 提供）。两者都不访问外部地址。插件不读取 API key，也不显示密钥；代金券的 AccessKey 始终留在 `host-aliyun-coupon` 的宿主进程里。
+浏览器端仅请求本机同源接口 `GET /api/usage-heatmap`，不访问外部地址。插件不读取 API key，也不显示密钥。
 
 卸载：在插件页移除，然后删除上述两个文件。保留文件不影响后续安装，历史数据会继续使用。
 
@@ -187,7 +171,6 @@ $DSH_HOME/storages/dsh-usage-heatmap/history.json   # 按天的历史汇总
 - 仅统计 DSH 会话日志中存在的调用。插件内部直接发 HTTP 的模型调用（例如 vision-router 调 GLM）不写日志，无法统计。
 - 金额是估算：DSH 日志不含成本字段，所有金额都由价目表换算。
 - 套餐 / 订阅制只标记「套餐」，插件不读取额度，也不估算剩余量。
-- 代金券接口默认关闭（`coupon.enabled` 默认 `false`），开启后也只显示余额、不推算可用天数；它依赖同机安装并启用的 `dsh-aliyun-coupon`（及它自己的 AccessKey 配置），且该路由只接受回环直连。
 
 ## 开发
 

@@ -9,6 +9,7 @@
 | 位置 | 侧栏底部（`sidebar.footer.action`，在「插件市场」之上）；侧栏折叠为 56px 轨道时不渲染 |
 | 展开态 | 月份日历（周一为首列），月份可翻页，点标题回到当月 |
 | 收起态 | 标题、本周 7 天与周几表头、图例、今日 / 近 7 天 / 近 30 天汇总；跨周自动更新 |
+| 汇总行 | 月历下方一行 `今日 <token> · <金额>`；悬停显示今日 / 近 7 天 / 近 30 天 |
 | 单日明细 | 当日总量、各币种金额、调用次数、分模型 token 与金额 / 状态；`‹ 返回` 与 `‹ 日期 ›` 按天切换 |
 | 配色 | 4 套数据色，选择保存在 localStorage；深浅按所查看月份的 token 最大值相对分级 |
 | 刷新 | 每 60 秒一次；页面重新可见或窗口获得焦点时也会刷新 |
@@ -84,34 +85,12 @@
         miss: 1
         out: 2
         provider: my-relay   # 只对这一条来源生效
-    coupon:
-      enabled: false           # 默认关闭；改为 true 才显示余额行
-      route: /api/dsh-aliyun-coupon/overview
-      providers: [qianwen]     # 可由代金券抵扣的路由；缺省自动取阿里云路由
 ```
 
 | 键 | 取值 | 说明 |
 | --- | --- | --- |
 | `providers.<路由名>` | `relay` / `subscription` / `self-hosted`，`currency`、`scale`、`peak`、`quotaTokensPerMonth` | 路由级覆盖 |
 | `prices.<通配符>` | `hit` / `miss` / `out`（每百万 token）、`currency`，可选 `provider` | 模型级价目；通配符支持 `前缀*`、`*后缀`、`*包含*` 与精确匹配 |
-| `coupon.enabled` | 默认 `false` | 打开后才在汇总下方显示余额行 |
-| `coupon.route` | 默认同源路径 | 只接受以单个 `/` 开头的同源路径；`//host`、反斜杠与完整 URL 会回退默认值 |
-| `coupon.providers` | 路由名数组 | 视为可由代金券抵扣的路由；缺省自动识别阿里云路由 |
-
-## 代金券接口（默认关闭）
-
-同机安装 `dsh-aliyun-coupon` 且它配置了只读 AccessKey 时，热力图**可以**读取它的缓存快照，但默认不显示任何内容，也不会访问阿里云或读取对方的 AccessKey。
-
-| 项 | 说明 |
-| --- | --- |
-| 载荷 | `integrations.aliyunCoupon = { enabled, route, providers }`；`enabled` 默认 `false` |
-| 数据通道 | 仅在 `enabled === true` 时，浏览器请求 `GET /api/dsh-aliyun-coupon/overview`（只接受回环直连） |
-| 显示 | 汇总下方一行余额：`代金券 ¥294.49`；悬停显示余额、面值、已用、到期日与更新时间 |
-| 不显示 | 可用天数估算、单日抵扣金额、该插件自身的状态或错误 |
-| 开启 | `coupon.enabled: true`（可选 `route`、`providers`） |
-| 关闭 | `coupon.enabled: false`（默认）或直接删掉 `coupon` 段 |
-
-> 旧版本会按近期日均消耗外推「约可用 N 天」，与到期日（如 2027/12/07）并列时容易被误读，本次已移除该估算。
 
 ## 数据与缓存
 
@@ -136,4 +115,3 @@
 - 阿里云路由只核实了 `deepseek-v4.1-flash` 的刊例价与时段；该路由上其它模型按全局价目估算。
 - 长上下文分档的模型按最短上下文档计价；百度的分时计费未建模，按平峰价计算；OpenAI / Anthropic 的缓存写入使用各自的写作价（未提供时按未命中价）。
 - 套餐 / 订阅制只有在配置了 `kind: subscription` 时才标为套餐；插件不读取套餐额度，也不估算剩余量。
-- 代金券接口默认关闭，开启后也只显示余额、不估算可用天数；它依赖同机安装并启用的 `dsh-aliyun-coupon`，且该路由只接受回环直连。
