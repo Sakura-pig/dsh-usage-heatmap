@@ -511,3 +511,73 @@ test('reports one uniform entry per provider profile', async () => {
   assert.equal(alibaba.prices.length, 1)
   assert.equal(alibaba.currency, 'CNY')
 })
+
+test('keeps the vendor list price for its own route', async () => {
+  const home = makeHome()
+  writeJsonl(home, 's1', [
+    record({ seq: 1, time: bj(2026, 11, 16, 10, 0), provider: 'deepseek-official', usage: usage({ inputTokens: 1000000 }) }),
+    record({ seq: 2, time: bj(2026, 11, 16, 10, 0), provider: 'qianwen', model: 'deepseek-v4-pro', usage: usage({ inputTokens: 1000000 }) }),
+  ])
+  const payload = await run(home)
+  const day = dayOf(payload, '2026-12-16')
+  const mine = day.models.find((model) => model.provider === 'deepseek-official')
+  assert.equal(mine.quality, 'official', 'a DeepSeek route keeps its own list price')
+  const resold = day.models.find((model) => model.provider === 'qianwen')
+  assert.equal(resold.quality, 'reference', 'the same rates on another vendor route stay an estimate')
+})
+
+const loadClientPlugin = async () => {
+  let captured = null
+  globalThis.window = { __ModuleLoader__: { load(definition) { captured = definition } } }
+  const noop = () => undefined
+  const fakeReact = {
+    createElement: () => null,
+    useCallback: (fn) => fn,
+    useEffect: noop,
+    useMemo: (fn) => fn(),
+    useRef: (value) => ({ current: value }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, noop],
+  }
+  await import(new URL('../client.js', import.meta.url).href + '?test=' + Date.now())
+  return captured.factory((name) => (name === 'react' ? fakeReact : {}))
+}
+
+test('aggregates one month by provider and by model from the local payload', async () => {
+  const client = await loadClientPlugin()
+  const { byProvider, byModel } = client.helpers
+  const days = [
+    {
+      date: '2026-12-16',
+      models: [
+        { model: 'deepseek-v4.1-flash', provider: 'qianwen', tokens: 2000000, requests: 3, cost: { currency: 'CNY', amount: 4 } },
+        { model: 'deepseek-flash', provider: 'deepseek-official', tokens: 1000000, requests: 2, cost: { currency: 'CNY', amount: 2 } },
+      ],
+    },
+    {
+      date: '2026-12-15',
+      models: [
+        { model: 'deepseek-v4.1-flash', provider: 'deepseek-official', tokens: 500000, requests: 1, cost: { currency: 'USD', amount: 1 } },
+        { model: 'local-7b', provider: 'self', tokens: 250000, requests: 1, cost: null },
+      ],
+    },
+    { date: '2026-11-30', models: [{ model: 'deepseek-flash', provider: 'deepseek-official', tokens: 9999999, requests: 9, cost: { currency: 'CNY', amount: 99 } }] },
+  ]
+
+  const providers = byProvider(days, '2026-12')
+  assert.deepEqual(providers.map((row) => row.name), ['qianwen', 'deepseek-official', 'self'], 'sorted by tokens, other months ignored')
+  const official = providers.find((row) => row.name === 'deepseek-official')
+  assert.equal(official.tokens, 1500000)
+  assert.equal(official.requests, 3)
+  close(official.costs.CNY, 2, 'CNY stays separate from USD')
+  close(official.costs.USD, 1, 'USD stays separate from CNY')
+  assert.deepEqual(providers.find((row) => row.name === 'self').costs, {}, 'an unpriced row reports no amount')
+
+  const models = byModel(days, '2026-12')
+  const flash = models.find((row) => row.name === 'deepseek-v4.1-flash')
+  assert.equal(flash.tokens, 2500000, 'the same model through two providers is one row here')
+  close(flash.costs.CNY, 4, 'only the qianwen call was priced in CNY')
+  close(flash.costs.USD, 1, 'the official call was priced in USD')
+
+  assert.deepEqual(byProvider(days, '2027-01'), [], 'a month without usage is empty')
+  assert.deepEqual(byProvider(undefined, '2026-12'), [])
+})

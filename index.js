@@ -412,8 +412,9 @@ const resolveMoney = (cfg, provider, model, date) => {
   } else if (builtin !== undefined) {
     currency = profile?.currency ?? builtin.currency
     // A global price row reused on another vendor's route is not that vendor's
-    // published rate, so it is presented as an estimate.
-    quality = profile !== undefined ? 'reference' : builtin.quality
+    // published rate, so it is presented as an estimate; the same vendor keeps its
+    // own list price as official.
+    quality = profile !== undefined && profile.label !== builtin.label ? 'reference' : builtin.quality
     if (typeof builtin.flatBefore === 'string' && date < builtin.flatBefore) {
       rates = { off: builtin.flat }
     } else {

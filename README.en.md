@@ -65,7 +65,8 @@ If the card does not appear, first check that the plugin entry is enabled and sh
 ## Usage
 
 - **Expand / collapse**: click the "Usage heatmap" title. Collapsed shows the title, the current week, the legend, and one Today … summary line (hover it for last 7 days / last 30 days).
-- **Summary row**: below the calendar it shows only `Today <tokens> · <amount>`; hovering that row reveals today / last 7 days / last 30 days in tokens and money.
+- **Summary row**: below the calendar it shows only `Today <tokens> · <amount>`; hovering reveals today / last 7 days / last 30 days, and clicking opens the month breakdown.
+- **Month breakdown**: the summary row opens a view with `Source` and `Model` tabs listing each source or model for the viewed month in tokens and money (largest first, up to 8 rows); `‹ Back` returns to the calendar and switching months follows.
 - **Switch month**: `‹ 2026-11 ›`; click the month label to return to the current month.
 - **Day detail**: click a day cell. `‹ Back` returns to the calendar; `‹ date ›` steps by day.
 - **Palette**: the swatch on the right cycles four data palettes; the choice is stored in localStorage.

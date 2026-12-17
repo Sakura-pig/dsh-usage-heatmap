@@ -4,9 +4,11 @@
 
 - 移除代金券相关代码：不再读取 `host-aliyun-coupon` 的快照，载荷里去掉 `integrations`，客户端删掉余额行、余额/可用天数的解析与展示、`coupon.*` 配置。插件只记录金额与 token，不再涉及上层的券/余额。
 - 汇总行改为单行：月历下方只显示 `今日 <token> · <金额>`，近 7 天 / 近 30 天收进该行的悬停提示；收起态同样只显示这一行。
-- 统一各提供方接口：`PROVIDER_PROFILES` 改为单一形状的 `PROFILES`（`id` / `match` / `label` / `currency` / `source` / `updated` / `peak` / `voucher` / `prices`），峰谷规则按 `peak.kind` 交给 `PEAK_RULES`（`vendor-windows`、`off-peak-window`）；DeepSeek 与阿里云同构，新增厂商只需加一条数据。
+- 统一各提供方接口：`PROVIDER_PROFILES` 改为单一形状的 `PROFILES`（`id` / `match` / `label` / `currency` / `source` / `updated` / `peak` / `prices`），峰谷规则按 `peak.kind` 交给 `PEAK_RULES`（`vendor-windows`、`off-peak-window`）；DeepSeek 与阿里云同构，新增厂商只需加一条数据。
 - `pricing.providers` 逐条给出同一套字段（原先的 `pricing.routes` 只覆盖阿里云）。
-- 测试 28 项：移除代金券相关用例，保留并新增「provider 档案同构」。
+- 测试 30 项：新增「provider 档案同构」「本月聚合」与「本厂商价目不被降级」用例。
+- 新增本月明细：点开汇总行，按「来源」/「模型」两个页签显示当月各来源或各模型的 token 与金额（数据全部来自本地会话日志，不新增请求）；翻月时明细跟着切换。
+- 修正计价降级判断：DeepSeek 路由上的 DeepSeek 模型恢复为「官方价目」，只有把别的厂商价目沿用到本路由时才标「估算」。
 
 ## 0.3.0 — 2026-12-16
 

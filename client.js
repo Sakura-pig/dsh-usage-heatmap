@@ -53,6 +53,10 @@ window.__ModuleLoader__.load({
         other: '其他模型',
         collapse: '收起热力图',
         expand: '展开热力图',
+        sources: '来源',
+        models: '模型',
+        openBreakdown: '点开查看本月来源与模型明细',
+        noBreakdown: '本月没有用量记录',
       },
       en: {
         title: 'Usage heatmap',
@@ -86,6 +90,10 @@ window.__ModuleLoader__.load({
         other: 'Other models',
         collapse: 'Collapse heatmap',
         expand: 'Expand heatmap',
+        sources: 'Source',
+        models: 'Model',
+        openBreakdown: 'Open this month by source and model',
+        noBreakdown: 'No usage this month',
       },
     }
 
@@ -150,6 +158,35 @@ window.__ModuleLoader__.load({
     }
 
 
+    /**
+     * Group the loaded days of one month by a model field. Amounts stay split per
+     * currency; a row without a price keeps its tokens and reports no amount.
+     */
+    const aggregateMonth = (days, prefix, keyOf) => {
+      const groups = new Map()
+      for (const day of days ?? []) {
+        if (typeof day?.date !== 'string' || !day.date.startsWith(prefix)) continue
+        for (const model of day.models ?? []) {
+          const key = keyOf(model)
+          if (typeof key !== 'string' || key === '') continue
+          const entry = groups.get(key) ?? { name: key, tokens: 0, requests: 0, costs: {} }
+          entry.tokens += Number(model.tokens) || 0
+          entry.requests += Number(model.requests) || 0
+          const cost = model.cost
+          if (cost !== null && cost !== undefined && typeof cost === 'object') {
+            const amount = Number(cost.amount)
+            if (Number.isFinite(amount) && amount > 0) {
+              entry.costs[cost.currency] = (entry.costs[cost.currency] ?? 0) + amount
+            }
+          }
+          groups.set(key, entry)
+        }
+      }
+      return [...groups.values()].sort((a, b) => b.tokens - a.tokens)
+    }
+    const byProvider = (days, prefix) => aggregateMonth(days, prefix, (model) => model.provider)
+    const byModel = (days, prefix) => aggregateMonth(days, prefix, (model) => model.model)
+
     const todayKey = () => {
       try {
         return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
@@ -200,9 +237,12 @@ window.__ModuleLoader__.load({
       .uhm-week { margin-top: 2px; }
       .uhm-week-cell { max-width: 26px; }
       .uhm-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
-      .uhm-sum { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+      .uhm-sum { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
       .uhm-sum b { color: var(--dsw-alias-label-primary); font-weight: 600; }
       .uhm-detail { display: flex; flex-direction: column; gap: 4px; }
+      .uhm-tabs { display: flex; gap: 4px; }
+      .uhm-tab { padding: 0 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer; }
+      .uhm-tab[data-active='true'] { background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.16)); color: var(--dsw-alias-label-primary); }
       .uhm-dhead { display: flex; align-items: center; gap: 6px; }
       .uhm-back { padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-primary); font-size: 11.5px; cursor: pointer; font-family: inherit; }
       .uhm-date { font-size: 12.5px; font-weight: 600; }
@@ -262,6 +302,8 @@ window.__ModuleLoader__.load({
       })
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
       const [selected, setSelected] = useState(null)
+      /** Month view split by provider or by model; null shows the calendar. */
+      const [breakdown, setBreakdown] = useState(null)
       const [fromCollapsed, setFromCollapsed] = useState(false)
       const [cursor, setCursor] = useState(null)
       /** Only the newest poll may publish; a slow earlier reply is dropped. */
@@ -397,6 +439,7 @@ window.__ModuleLoader__.load({
       const toggleCollapsed = () => {
         const next = !collapsed
         setFromCollapsed(false)
+        setBreakdown(null)
         // Collapsing always leaves the day detail behind, so re-expanding shows the month grid.
         if (next) setSelected(null)
         setCollapsed(next)
@@ -448,11 +491,30 @@ window.__ModuleLoader__.load({
         t.week + ' ' + rangeLabel(sumSince(shiftDate(today, -6))),
         t.month + ' ' + rangeLabel(sumSince(shiftDate(today, -29))),
       ].join('\n')
-      const summary = h(
-        'div',
-        { className: 'uhm-sum', title: summaryDetail },
-        h('span', null, t.today + ' ', h('b', null, rangeLabel(sumSince(today)))),
-      )
+      const toggleBreakdown = () => {
+        setSelected(null)
+        setBreakdown((current) => (current === null ? 'provider' : null))
+      }
+      const summaryNode = (interactive) =>
+        h(
+          'div',
+          {
+            className: 'uhm-sum',
+            ...(interactive
+              ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  title: summaryDetail + '\n' + t.openBreakdown,
+                  onClick: toggleBreakdown,
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter' || event.key === ' ') toggleBreakdown()
+                  },
+                }
+              : { title: summaryDetail }),
+          },
+          h('span', null, t.today + ' ', h('b', null, rangeLabel(sumSince(today)))),
+        )
+      const summary = summaryNode(true)
 
       if (collapsed) {
         const weekdayOffset = (new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7
@@ -508,7 +570,7 @@ window.__ModuleLoader__.load({
           header,
           h('div', { className: 'uhm-grid uhm-week' }, strip),
           legend,
-          summary,
+          summaryNode(false),
         )
       }
 
@@ -633,6 +695,50 @@ window.__ModuleLoader__.load({
               ),
           day === undefined ? null : h('div', { className: 'uhm-rows' }, rows),
         )
+      } else if (breakdown !== null) {
+        const prefix = `${month.year}-${pad2(month.monthIndex + 1)}`
+        const rows = (breakdown === 'model' ? byModel(data?.days, prefix) : byProvider(data?.days, prefix)).slice(0, 8)
+        const tabs = [
+          ['provider', t.sources],
+          ['model', t.models],
+        ].map(([key, label]) =>
+          h(
+            'button',
+            {
+              key,
+              type: 'button',
+              className: 'uhm-tab',
+              'data-active': breakdown === key ? 'true' : 'false',
+              onClick: () => setBreakdown(key),
+            },
+            label,
+          ),
+        )
+        body = h(
+          'div',
+          { className: 'uhm-detail' },
+          h(
+            'div',
+            { className: 'uhm-dhead' },
+            h('button', { type: 'button', className: 'uhm-back', onClick: () => setBreakdown(null) }, t.back),
+          ),
+          h('div', { className: 'uhm-tabs' }, ...tabs),
+          rows.length === 0
+            ? h('div', { className: 'uhm-state' }, t.noBreakdown)
+            : h(
+                'div',
+                { className: 'uhm-rows' },
+                rows.map((row) =>
+                  h(
+                    'div',
+                    { className: 'uhm-row', key: row.name },
+                    h('span', { className: 'n', title: row.name }, row.name),
+                    h('span', { className: 't' }, tokens(row.tokens)),
+                    h('span', { className: 'c' }, costsText(row.costs) || t.tokenOnly),
+                  ),
+                ),
+              ),
+        )
       } else {
         const grid = []
         const weekdays = lang === 'zh' ? ['一', '二', '三', '四', '五', '六', '日'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S']
@@ -664,6 +770,7 @@ window.__ModuleLoader__.load({
                 'aria-label': date + ' ' + tokens(value),
                 onClick: () => {
                   if (date > today) return
+                  setBreakdown(null)
                   setSelected(date)
                 },
               },
@@ -718,6 +825,12 @@ window.__ModuleLoader__.load({
         )
       },
     }
+    // Non-enumerable test seam: the pure month aggregations, readable from a Node
+    // test without joining the plugin object the slot runtime sees.
+    Object.defineProperty(plugin, 'helpers', {
+      value: { byProvider, byModel },
+      enumerable: false,
+    })
     return plugin
   },
 })
