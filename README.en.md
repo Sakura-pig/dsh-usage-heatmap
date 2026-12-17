@@ -66,9 +66,9 @@ If the card does not appear, first check that the plugin entry is enabled and sh
 
 - **Expand / collapse**: click the "Usage heatmap" title. Collapsed shows the title, the current week, the legend, and one Today … summary line (hover it for last 7 days / last 30 days).
 - **Summary row**: below the calendar it shows only `Today <tokens> · <amount>`; hovering reveals today / last 7 days / last 30 days, and clicking opens the month breakdown.
-- **Month breakdown**: the summary row opens a view with `Source` and `Model` tabs listing each source or model for the viewed month in tokens and money (largest first, up to 8 rows); `‹ Back` returns to the calendar and switching months follows.
+- **Month breakdown**: the summary row opens two tabs. `Source` totals the month per route; `Model` is grouped by source — a source subtotal followed by its own models, so a model used through two routes appears under each and is never merged. Switching months follows, `‹ Back` returns to the calendar.
 - **Switch month**: `‹ 2026-11 ›`; click the month label to return to the current month.
-- **Day detail**: click a day cell. `‹ Back` returns to the calendar; `‹ date ›` steps by day.
+- **Day detail**: click a day cell. Rows are grouped by source as well (source subtotal, then its models); `‹ Back` returns to the calendar and `‹ date ›` steps by day.
 - **Palette**: the swatch on the right cycles four data palettes; the choice is stored in localStorage.
 - **Platform bill**: the footer link opens the DeepSeek platform.
 - **Refresh**: every 60 seconds, and when the page becomes visible or the window gains focus.

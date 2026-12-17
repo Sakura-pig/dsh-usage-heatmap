@@ -544,7 +544,7 @@ const loadClientPlugin = async () => {
 
 test('aggregates one month by provider and by model from the local payload', async () => {
   const client = await loadClientPlugin()
-  const { byProvider, byModel } = client.helpers
+  const { byProvider, byProviderModel } = client.helpers
   const days = [
     {
       date: '2026-12-16',
@@ -572,11 +572,17 @@ test('aggregates one month by provider and by model from the local payload', asy
   close(official.costs.USD, 1, 'USD stays separate from CNY')
   assert.deepEqual(providers.find((row) => row.name === 'self').costs, {}, 'an unpriced row reports no amount')
 
-  const models = byModel(days, '2026-12')
-  const flash = models.find((row) => row.name === 'deepseek-v4.1-flash')
-  assert.equal(flash.tokens, 2500000, 'the same model through two providers is one row here')
-  close(flash.costs.CNY, 4, 'only the qianwen call was priced in CNY')
-  close(flash.costs.USD, 1, 'the official call was priced in USD')
+  const grouped = byProviderModel(days, '2026-12')
+  assert.deepEqual(grouped.map((group) => group.name), ['qianwen', 'deepseek-official', 'self'], 'one group per provider')
+  const qianwenGroup = grouped.find((group) => group.name === 'qianwen')
+  const officialGroup = grouped.find((group) => group.name === 'deepseek-official')
+  assert.deepEqual(qianwenGroup.rows.map((row) => row.model), ['deepseek-v4.1-flash'])
+  assert.deepEqual(officialGroup.rows.map((row) => row.model), ['deepseek-flash', 'deepseek-v4.1-flash'], 'models stay under their own provider')
+  assert.equal(qianwenGroup.tokens, 2000000)
+  assert.equal(officialGroup.tokens, 1500000)
+  close(qianwenGroup.costs.CNY, 4, 'provider totals keep their own currency')
+  close(officialGroup.costs.USD, 1, 'the official call was priced in USD')
+  assert.deepEqual(byProviderModel(days, '2027-01'), [])
 
   assert.deepEqual(byProvider(days, '2027-01'), [], 'a month without usage is empty')
   assert.deepEqual(byProvider(undefined, '2026-12'), [])

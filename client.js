@@ -169,7 +169,7 @@ window.__ModuleLoader__.load({
         for (const model of day.models ?? []) {
           const key = keyOf(model)
           if (typeof key !== 'string' || key === '') continue
-          const entry = groups.get(key) ?? { name: key, tokens: 0, requests: 0, costs: {} }
+          const entry = groups.get(key) ?? { name: key, provider: model.provider, model: model.model, tokens: 0, requests: 0, costs: {} }
           entry.tokens += Number(model.tokens) || 0
           entry.requests += Number(model.requests) || 0
           const cost = model.cost
@@ -185,7 +185,31 @@ window.__ModuleLoader__.load({
       return [...groups.values()].sort((a, b) => b.tokens - a.tokens)
     }
     const byProvider = (days, prefix) => aggregateMonth(days, prefix, (model) => model.provider)
-    const byModel = (days, prefix) => aggregateMonth(days, prefix, (model) => model.model)
+
+    /**
+     * Turn flat rows into provider groups. A model used through two providers stays
+     * two rows, each under its own provider: totals are never merged across routes.
+     */
+    const groupByProvider = (rows) => {
+      const groups = new Map()
+      for (const row of rows ?? []) {
+        const provider = typeof row.provider === 'string' && row.provider !== '' ? row.provider : 'unknown'
+        const entry = groups.get(provider) ?? { name: provider, tokens: 0, requests: 0, costs: {}, rows: [] }
+        entry.tokens += row.tokens
+        entry.requests += row.requests
+        for (const [currency, amount] of Object.entries(row.costs ?? {})) {
+          entry.costs[currency] = (entry.costs[currency] ?? 0) + amount
+        }
+        entry.rows.push(row)
+        groups.set(provider, entry)
+      }
+      for (const entry of groups.values()) entry.rows.sort((a, b) => b.tokens - a.tokens)
+      return [...groups.values()].sort((a, b) => b.tokens - a.tokens)
+    }
+
+    /** Provider groups for one month, each carrying that provider's models. */
+    const byProviderModel = (days, prefix) =>
+      groupByProvider(aggregateMonth(days, prefix, (model) => model.provider + '\u0000' + model.model))
 
     const todayKey = () => {
       try {
@@ -252,6 +276,10 @@ window.__ModuleLoader__.load({
       .uhm-row .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
       .uhm-row .t { color: var(--dsw-alias-label-secondary); }
       .uhm-row .c { color: var(--dsw-alias-label-primary); font-weight: 600; }
+      .uhm-group { display: flex; align-items: baseline; gap: 6px; margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.22)); font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-primary); font-weight: 600; }
+      .uhm-group .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .uhm-group .t { color: var(--dsw-alias-label-secondary); font-weight: 400; }
+      .uhm-group .c { font-weight: 600; }
       .uhm-state { font-size: 11px; color: var(--dsw-alias-label-secondary); padding: 4px 0; text-align: center; }
       .uhm-state[data-error='true'] { color: var(--dsw-alias-state-error-primary, #ef4444); }
       .uhm-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9.5px; line-height: 12px; color: var(--dsw-alias-label-secondary); }
@@ -615,36 +643,37 @@ window.__ModuleLoader__.load({
         )
       } else if (selected !== null) {
         const day = dayMap.get(selected)
+        // One group per provider, its own models underneath: the same model through
+        // two routes is listed twice, never added together.
+        const groups = groupByProvider(
+          (day?.models ?? []).map((model) => ({
+            provider: model.provider,
+            model: model.model,
+            tokens: Number(model.tokens) || 0,
+            requests: Number(model.requests) || 0,
+            costs: model.cost === null || model.cost === undefined ? {} : { [model.cost.currency]: Number(model.cost.amount) || 0 },
+            badge: model.cost === null ? badgeFor(model) : moneyOf(model.cost),
+          })),
+        )
         const rows = []
-        if (day !== undefined) {
-          for (const model of day.models.slice(0, 7)) {
+        for (const group of groups) {
+          rows.push(
+            h(
+              'div',
+              { className: 'uhm-group', key: 'g:' + group.name },
+              h('span', { className: 'n' }, group.name),
+              h('span', { className: 't' }, tokens(group.tokens)),
+              h('span', { className: 'c' }, costsText(group.costs) || ''),
+            ),
+          )
+          for (const row of group.rows) {
             rows.push(
               h(
                 'div',
-                { className: 'uhm-row', key: model.provider + '\u0000' + model.model },
-                h('span', { className: 'n', title: model.model }, model.model),
-                h('span', { className: 't' }, tokens(model.tokens)),
-                h('span', { className: 'c' }, model.cost === null ? badgeFor(model) : moneyOf(model.cost)),
-              ),
-            )
-          }
-          if (day.models.length > 7) {
-            const rest = day.models.slice(7)
-            rows.push(
-              h(
-                'div',
-                { className: 'uhm-row', key: '__other' },
-                h('span', { className: 'n' }, t.other + ' ×' + rest.length),
-                h('span', { className: 't' }, tokens(rest.reduce((sum, model) => sum + model.tokens, 0))),
-                h('span', { className: 'c' }, (() => {
-                  const restCosts = {}
-                  for (const model of rest) {
-                    if (model.cost === null) continue
-                    restCosts[model.cost.currency] = (restCosts[model.cost.currency] ?? 0) + model.cost.amount
-                  }
-                  const text = costsText(restCosts)
-                  return text !== '' ? text : badgeFor(rest[0])
-                })()),
+                { className: 'uhm-row', key: 'r:' + group.name + ':' + row.model },
+                h('span', { className: 'n', title: row.model }, row.model),
+                h('span', { className: 't' }, tokens(row.tokens)),
+                h('span', { className: 'c' }, row.badge),
               ),
             )
           }
@@ -697,7 +726,8 @@ window.__ModuleLoader__.load({
         )
       } else if (breakdown !== null) {
         const prefix = `${month.year}-${pad2(month.monthIndex + 1)}`
-        const rows = (breakdown === 'model' ? byModel(data?.days, prefix) : byProvider(data?.days, prefix)).slice(0, 8)
+        const providerTotals = byProvider(data?.days, prefix).slice(0, 8)
+        const providerGroups = byProviderModel(data?.days, prefix).slice(0, 6)
         const tabs = [
           ['provider', t.sources],
           ['model', t.models],
@@ -723,21 +753,46 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'uhm-back', onClick: () => setBreakdown(null) }, t.back),
           ),
           h('div', { className: 'uhm-tabs' }, ...tabs),
-          rows.length === 0
-            ? h('div', { className: 'uhm-state' }, t.noBreakdown)
-            : h(
-                'div',
-                { className: 'uhm-rows' },
-                rows.map((row) =>
-                  h(
-                    'div',
-                    { className: 'uhm-row', key: row.name },
-                    h('span', { className: 'n', title: row.name }, row.name),
-                    h('span', { className: 't' }, tokens(row.tokens)),
-                    h('span', { className: 'c' }, costsText(row.costs) || t.tokenOnly),
+          breakdown === 'model'
+            ? providerGroups.length === 0
+              ? h('div', { className: 'uhm-state' }, t.noBreakdown)
+              : h(
+                  'div',
+                  { className: 'uhm-rows' },
+                  providerGroups.flatMap((group) => [
+                    h(
+                      'div',
+                      { className: 'uhm-group', key: 'g:' + group.name },
+                      h('span', { className: 'n' }, group.name),
+                      h('span', { className: 't' }, tokens(group.tokens)),
+                      h('span', { className: 'c' }, costsText(group.costs) || ''),
+                    ),
+                    ...group.rows.map((row) =>
+                      h(
+                        'div',
+                        { className: 'uhm-row', key: 'r:' + group.name + ':' + row.model },
+                        h('span', { className: 'n', title: row.model }, row.model),
+                        h('span', { className: 't' }, tokens(row.tokens)),
+                        h('span', { className: 'c' }, costsText(row.costs) || t.tokenOnly),
+                      ),
+                    ),
+                  ]),
+                )
+            : providerTotals.length === 0
+              ? h('div', { className: 'uhm-state' }, t.noBreakdown)
+              : h(
+                  'div',
+                  { className: 'uhm-rows' },
+                  providerTotals.map((row) =>
+                    h(
+                      'div',
+                      { className: 'uhm-row', key: row.name },
+                      h('span', { className: 'n', title: row.name }, row.name),
+                      h('span', { className: 't' }, tokens(row.tokens)),
+                      h('span', { className: 'c' }, costsText(row.costs) || t.tokenOnly),
+                    ),
                   ),
                 ),
-              ),
         )
       } else {
         const grid = []
@@ -828,7 +883,7 @@ window.__ModuleLoader__.load({
     // Non-enumerable test seam: the pure month aggregations, readable from a Node
     // test without joining the plugin object the slot runtime sees.
     Object.defineProperty(plugin, 'helpers', {
-      value: { byProvider, byModel },
+      value: { byProvider, byProviderModel },
       enumerable: false,
     })
     return plugin
