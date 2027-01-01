@@ -2,7 +2,7 @@
 
 A usage heatmap for the DeepSeek Harness sidebar. It aggregates tokens and estimated CNY spend per day, with per-model detail for a selected day.
 
-Target: DSH 0.2.2-rc.3 and above, below 0.4.0 (includes 0.3.0-rc.1). Verified on 0.2.2-rc.3, 0.2.2-rc.5 and 0.3.0-rc.1, Windows Desktop.
+Target: DSH 0.2.2-rc.3 and above, below 0.5.0 (0.2.x / 0.3.x / 0.4.x). Verified on 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-rc.1 and 0.4.0-rc.2 (Desktop 2.0.32-next), Windows Desktop.
 
 ## Comparison with similar plugins
 
@@ -10,7 +10,7 @@ Target: DSH 0.2.2-rc.3 and above, below 0.4.0 (includes 0.3.0-rc.1). Verified on
 - `Seren-715/dsh-token-heatmap`: full CNY price handling; colors by tokens, so cost requires opening a day.
 - `dsh-usage-statistics-panel`: complete usage statistics without a money dimension.
 
-This plugin targets the 0.2.x / 0.3.x session.v4 log format and contains no legacy branch.
+This plugin targets the 0.2.x - 0.4.x session.v4 log format and contains no legacy branch.
 
 ## Features
 
@@ -42,7 +42,7 @@ Comparison with the platform bill at one point in time: 915M tokens and ¥42.4 h
 
 ## Install
 
-Requires DSH 0.2.2-rc.3 or above (below 0.4.0). Package name is `@local/dsh-usage-heatmap`; it is not published to npm. Install from the Git repository or from the archive attached to a Release.
+Requires DSH 0.2.2-rc.3 or above (below 0.5.0). Package name is `@local/dsh-usage-heatmap`; it is not published to npm. Install from the Git repository or from the archive attached to a Release.
 
 From the repository (recommended; re-run to upgrade):
 
@@ -52,7 +52,7 @@ dsh plugin --profile desktop add https://github.com/Sakura-pig/dsh-usage-heatmap
 
 Desktop, manual:
 
-1. Download `dsh-usage-heatmap-0.3.0.zip` from [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) and extract it, or use a git clone;
+1. Download `host-usage-heatmap-0.3.2.zip` from [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) and extract it, or use a git clone;
 2. Sidebar **Plugins → Add plugin**, enter the absolute path of the directory;
 3. Restart DSH (dsh code update), then refresh the page.
 

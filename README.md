@@ -2,7 +2,7 @@
 
 DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算花费，支持查看单日分模型明细。
 
-适用版本：DSH 0.2.2-rc.3 及以上、0.4.0 以下（含 0.3.0-rc.1）。已验证 0.2.2-rc.3、0.2.2-rc.5、0.3.0-rc.1，Windows 桌面版。
+适用版本：DSH 0.2.2-rc.3 及以上、0.5.0 以下（0.2.x / 0.3.x / 0.4.x）。已验证 0.2.2-rc.3、0.2.2-rc.5、0.3.0-rc.1、0.4.0-rc.2（Desktop 2.0.32-next），Windows 桌面版。
 
 ## 与同类插件的差异
 
@@ -10,7 +10,7 @@ DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算�
 - `Seren-715/dsh-token-heatmap`：人民币价目实现完整；着色维度为 token，金额需进入单日视图查看。
 - `dsh-usage-statistics-panel`：统计维度完整，不含金额。
 
-本插件按 0.2.x / 0.3.x 的 session.v4 日志格式实现，不包含旧格式的兼容分支。
+本插件按 0.2.x – 0.4.x 的 session.v4 日志格式实现，不包含旧格式的兼容分支。
 
 ## 功能
 
@@ -42,7 +42,7 @@ DeepSeek Harness 侧栏用量热力图。按天统计 token 与人民币估算�
 
 ## 安装
 
-要求 DSH 0.2.2-rc.3 及以上（0.4.0 以下）。包名为 `@local/dsh-usage-heatmap`，未发布至 npm。可通过 GitHub 仓库地址或 Releases 中的压缩包安装。
+要求 DSH 0.2.2-rc.3 及以上（0.5.0 以下）。包名为 `@local/dsh-usage-heatmap`，未发布至 npm。可通过 GitHub 仓库地址或 Releases 中的压缩包安装。
 
 从仓库地址安装（推荐，升级时重新执行一次即可）：
 
@@ -52,7 +52,7 @@ dsh plugin --profile desktop add https://github.com/Sakura-pig/dsh-usage-heatmap
 
 桌面版手动安装：
 
-1. 下载 [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) 中的 `dsh-usage-heatmap-0.3.0.zip` 并解压，或直接使用 git 克隆的目录；
+1. 下载 [Releases](https://github.com/Sakura-pig/dsh-usage-heatmap/releases) 中的 `host-usage-heatmap-0.3.2.zip` 并解压，或直接使用 git 克隆的目录；
 2. 侧栏「插件」→ 添加插件，填写目录的绝对路径；
 3. 重启 DSH（宿主侧代码更新），刷新页面。
 

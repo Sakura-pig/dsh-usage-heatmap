@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 — 2027-01-02
+
+- 兼容 the host 0.4.0-rc.2（Desktop 2.0.32-next / Electron 44.11.5 / Node 24.22.3）：`engines.host` 放宽为 `>=0.2.2-rc.3 <0.4.0-0 || >=0.4.0-alpha.1 <0.5.0-0`，同时保留 0.2.2-rc.3 起的 0.2.x / 0.3.x 支持。
+- 0.4 上已核对：会话日志仍为 `session.v4.jsonl.zstd`，`usage`（输入 / 缓存读 / 缓存写 / 输出）与 `message.source`（provider / model）字段未变；宿主 `webServer.register` 路由与 `ctx.effect` 照常工作，载荷正常聚合（0.4 数据实测生成 63 天）；`sidebar.footer.action` 插槽仍在，客户端模块被正常注册并处于 active 状态。
+- 未改动计价与界面逻辑。
+
 ## 0.3.1 — 2026-12-17
 
 - 移除代金券相关代码：不再读取 `host-aliyun-coupon` 的快照，载荷里去掉 `integrations`，客户端删掉余额行、余额/可用天数的解析与展示、`coupon.*` 配置。插件只记录金额与 token，不再涉及上层的券/余额。
